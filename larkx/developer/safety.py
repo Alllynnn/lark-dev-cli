@@ -5,11 +5,55 @@ from __future__ import annotations
 import re
 import sys
 from typing import Any, Iterable, Sequence
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .constants import SENSITIVE_KEY_TOKENS
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+URL_SENSITIVE_PARAM_TOKENS = (
+    "token",
+    "secret",
+    "key",
+    "auth",
+    "password",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "credential",
+)
+
+
+def sanitize_url_credentials(url: str) -> str:
+    """Strip userinfo and redact sensitive query params from exported URLs."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw
+    if not parts.scheme and not parts.netloc:
+        return raw
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    query = parts.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        redacted = []
+        changed = False
+        for k, v in pairs:
+            kl = k.lower()
+            if any(tok in kl for tok in URL_SENSITIVE_PARAM_TOKENS):
+                redacted.append((k, "<REDACTED>"))
+                changed = True
+            else:
+                redacted.append((k, v))
+        if changed:
+            query = urlencode(redacted)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
 class HighRiskBlockedError(Exception):

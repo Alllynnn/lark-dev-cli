@@ -25,4 +25,4 @@ jobs:
           lark dev --help > /dev/null
           lark-dev --help > /dev/null
       - name: Run developer module unit tests
-        run: python -m unittest discover -s tests -p 'test_developer.py' -v
+        run: python -m unittest discover -s tests -p 'test_developer*.py' -v

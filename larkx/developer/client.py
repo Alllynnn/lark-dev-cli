@@ -766,3 +766,351 @@ class DeveloperClient:
         return self.request(
             "POST", f"/v1/app_version/delete/{aid}/{vid}", body={}, write=True, dry_run=dry_run
         )
+
+    # ── Web App ────────────────────────────────────────────────────────────
+
+    def get_web(self, app_id: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("GET", f"/v1/web/{aid}")
+
+    def update_web(
+        self,
+        app_id: str,
+        *,
+        status: bool,
+        pc_url: str | None = None,
+        mobile_url: str | None = None,
+        is_open_in_lark: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        body: dict[str, Any] = {"status": bool(status)}
+        if status:
+            if pc_url is None or mobile_url is None or is_open_in_lark is None:
+                cur = self.get_web(aid)
+                body["pcURL"] = pc_url if pc_url is not None else str(cur.get("pcURL") or "")
+                body["mobileURL"] = (
+                    mobile_url if mobile_url is not None else str(cur.get("mobileURL") or "")
+                )
+                body["is_open_in_lark"] = (
+                    int(is_open_in_lark)
+                    if is_open_in_lark is not None
+                    else int(cur.get("is_open_in_lark") or 0)
+                )
+            else:
+                body["pcURL"] = pc_url
+                body["mobileURL"] = mobile_url
+                body["is_open_in_lark"] = int(is_open_in_lark)
+        return self.request("POST", f"/v1/web/update/{aid}", body=body, write=True, dry_run=dry_run)
+
+    # ── Contact Data Range ─────────────────────────────────────────────────
+
+    def get_contact_range(self, app_id: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("GET", f"/v1/contact_range/{aid}")
+
+    def update_contact_range(
+        self,
+        app_id: str,
+        *,
+        contact_range_suggest: dict[str, Any] | None = None,
+        equal_to_visible: bool = False,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        body: dict[str, Any] = {"equalToVisible": bool(equal_to_visible)}
+        if contact_range_suggest is not None:
+            body["contactRangeSuggest"] = contact_range_suggest
+        return self.request(
+            "POST", f"/v1/contact_range/update/{aid}", body=body, write=True, dry_run=dry_run
+        )
+
+    # ── Collaborator Roles & Admins ────────────────────────────────────────
+
+    def list_roles(self, app_id: str) -> list[dict[str, Any]]:
+        aid = validate_id(app_id, "app_id")
+        data = self.request("POST", f"/v1/app_role/list/{aid}", body={})
+        return list(data.get("roleList") or [])
+
+    def add_roles(
+        self, app_id: str, *, user_ids: list[str], role_type: int, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        cleaned = [validate_id(u, "user_id") for u in user_ids]
+        if not cleaned:
+            raise ValueError("至少需要指定一个协作者 user_id")
+        body = {"userIds": cleaned, "roleType": int(role_type)}
+        return self.request(
+            "POST", f"/v1/app_role/add/{aid}", body=body, write=True, dry_run=dry_run
+        )
+
+    def update_role(
+        self, app_id: str, *, user_id: str, role_type: int, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        uid = validate_id(user_id, "user_id")
+        body = {"userID": uid, "roleType": int(role_type)}
+        return self.request(
+            "POST", f"/v1/app_role/update/{aid}", body=body, write=True, dry_run=dry_run
+        )
+
+    def delete_role(self, app_id: str, *, user_id: str, dry_run: bool = False) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        uid = validate_id(user_id, "user_id")
+        body = {"userID": uid}
+        return self.request(
+            "POST", f"/v1/app_role/delete/{aid}", body=body, write=True, dry_run=dry_run
+        )
+
+    def list_admins(self, app_id: str) -> list[dict[str, Any]]:
+        aid = validate_id(app_id, "app_id")
+        data = self.request("GET", f"/v1/admins/{aid}")
+        return list(data.get("admins") or [])
+
+    # ── Visibility Search ──────────────────────────────────────────────────
+
+    def search_visible(
+        self,
+        query: str,
+        *,
+        search_type: int = 1,
+        offset: int = 0,
+        count: int = 20,
+    ) -> dict[str, Any]:
+        body = {
+            "query": query.strip(),
+            "searchType": int(search_type),
+            "offset": int(offset),
+            "count": int(count),
+        }
+        return self.request("POST", "/v1/visible/search", body=body)
+
+    # ── Avatar Upload ──────────────────────────────────────────────────────
+
+    def upload_image(
+        self,
+        file_path: str | Path,
+        *,
+        upload_type: int = 4,
+        is_isv: bool = False,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        p = Path(file_path).expanduser()
+        if not p.is_file():
+            raise ValueError(f"图片文件不存在：{p}")
+        norm_path = self.normalize_path("/v1/app/upload/image")
+        if dry_run:
+            return self.preview_request(
+                "POST",
+                norm_path,
+                body={
+                    "file": p.name,
+                    "size_bytes": p.stat().st_size,
+                    "uploadType": str(upload_type),
+                    "isIsv": str(bool(is_isv)).lower(),
+                },
+            )
+        self._ensure_csrf()
+        headers = {
+            "x-csrf-token": self.csrf_token,
+            "X-Timezone-Offset": "-480",
+        }
+        with p.open("rb") as fh:
+            files = {"file": (p.name, fh, "application/octet-stream")}
+            form = {
+                "uploadType": str(upload_type),
+                "isIsv": str(bool(is_isv)).lower(),
+            }
+            try:
+                resp = self.session.post(
+                    f"{self.origin}{norm_path}",
+                    headers=headers,
+                    files=files,
+                    data=form,
+                    timeout=self.timeout,
+                    allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                raise DeveloperError("上传图片请求失败", path=norm_path) from exc
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise DeveloperError(f"上传图片返回非 JSON (HTTP {resp.status_code})", path=norm_path) from exc
+        if resp.status_code != 200 or payload.get("code") != 0:
+            raise DeveloperError(
+                f"上传图片失败 HTTP={resp.status_code} code={payload.get('code')} msg={payload.get('msg', '')}",
+                code=payload.get("code"),
+                http_status=resp.status_code,
+                path=norm_path,
+            )
+        return payload.get("data") or {}
+
+    def set_app_avatar(
+        self, app_id: str, file_path: str | Path, *, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        if dry_run:
+            return {
+                "dry_run": True,
+                "steps": [
+                    self.upload_image(file_path, dry_run=True),
+                    self.preview_request(
+                        "POST",
+                        f"/v1/base_info/{aid}",
+                        body={"avatar": "<uploaded_avatar_url>"},
+                    ),
+                ],
+            }
+        uploaded = self.upload_image(file_path, dry_run=False)
+        avatar_url = str(uploaded.get("url") or uploaded.get("imageKey") or uploaded.get("avatar") or "")
+        if not avatar_url:
+            raise DeveloperError(f"上传成功但未返回头像地址：{uploaded}")
+        current = self.get_app(aid)
+        primary = current.get("primaryLang") or "zh_cn"
+        i18n = dict(current.get("i18n") or {})
+        body = {
+            "name": current.get("name") or "",
+            "desc": current.get("desc") or "",
+            "avatar": avatar_url,
+            "languages": list(i18n.keys()) or [primary],
+            "i18n": i18n,
+        }
+        updated = self.request("POST", f"/v1/base_info/{aid}", body=body, write=True, dry_run=False)
+        return {"avatar": avatar_url, "upload": uploaded, "update": updated}
+
+    # ── Robot Config / Menu, Msg Action, Shortcuts, URL Preview ────────────
+
+    def update_robot_config(
+        self, app_id: str, *, config: dict[str, Any], dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request(
+            "POST", f"/v1/robot/update_changed/{aid}", body=config, write=True, dry_run=dry_run
+        )
+
+    def get_msg_action(self, app_id: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("GET", f"/v1/msg_action/{aid}")
+
+    def update_msg_action(
+        self, app_id: str, *, payload: dict[str, Any], dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request(
+            "POST", f"/v1/msg_action/update/{aid}", body=payload, write=True, dry_run=dry_run
+        )
+
+    def get_shortcuts(self, app_id: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("GET", f"/v1/short_cut/{aid}")
+
+    def update_shortcuts(
+        self, app_id: str, *, payload: dict[str, Any], dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request(
+            "POST", f"/v1/short_cut/update/{aid}", body=payload, write=True, dry_run=dry_run
+        )
+
+    def list_url_preview_routes(self, app_id: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("POST", f"/v2/url_preview/route_config/list/{aid}", body={})
+
+    def create_url_preview_route(
+        self, app_id: str, *, url_match_rule: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request(
+            "POST",
+            f"/v2/url_preview/route_config/create/{aid}",
+            body={"URLMatchRule": url_match_rule.strip()},
+            write=True,
+            dry_run=dry_run,
+        )
+
+    def delete_url_preview_route(
+        self, app_id: str, *, route_id: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        rid = validate_id(route_id, "route_id")
+        return self.request(
+            "POST",
+            f"/v2/url_preview/route_config/delete/{aid}",
+            body={"RouteID": rid},
+            write=True,
+            dry_run=dry_run,
+        )
+
+    def verify_url_preview_route(self, app_id: str, *, url_match_rule: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request(
+            "POST",
+            f"/v2/url_preview/route_config/verify/{aid}",
+            body={"URLMatchRule": url_match_rule.strip()},
+        )
+
+    # ── Usage Analytics, Alarms & Test Tenants ─────────────────────────────
+
+    def get_usage_overview(self, app_id: str, *, date: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("POST", f"/v1/app_usage/{aid}/overview", body={"date": date})
+
+    def get_usage_trend(
+        self, app_id: str, *, from_date: str, to_date: str
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request(
+            "POST",
+            f"/v1/app_usage/{aid}/trend",
+            body={"fromDate": from_date, "toDate": to_date},
+        )
+
+    def list_alarms(self, app_id: str) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        return self.request("POST", f"/v1/alarm/list/{aid}", body={})
+
+    def update_alarms(
+        self,
+        app_id: str,
+        *,
+        add_user_ids: list[str] | None = None,
+        del_user_ids: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        body: dict[str, Any] = {}
+        if add_user_ids:
+            body["addUserIds"] = [validate_id(u, "user_id") for u in add_user_ids]
+        if del_user_ids:
+            body["delUserIds"] = [validate_id(u, "user_id") for u in del_user_ids]
+        if not body:
+            raise ValueError("请提供 add_user_ids 或 del_user_ids")
+        return self.request(
+            "POST", f"/v1/alarm/update/{aid}", body=body, write=True, dry_run=dry_run
+        )
+
+    def bind_test_app(
+        self, app_id: str, *, test_tenant_id: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        tid = validate_id(test_tenant_id, "test_tenant_id")
+        return self.request(
+            "POST",
+            f"/v1/test_app/bind/{aid}",
+            body={"testTenantId": tid},
+            write=True,
+            dry_run=dry_run,
+        )
+
+    def cancel_test_app(
+        self, app_id: str, *, test_tenant_id: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        aid = validate_id(app_id, "app_id")
+        tid = validate_id(test_tenant_id, "test_tenant_id")
+        return self.request(
+            "POST",
+            f"/v1/test_app/cancel/{aid}",
+            body={"testTenantId": tid},
+            write=True,
+            dry_run=dry_run,
+        )

@@ -35,7 +35,7 @@ static/resource/worklets/
 
 # 本地资产,不进提交
 tests/*
-!tests/test_developer.py
+!tests/test_developer*.py
 docs/*
 !docs/developer-cli.md
 data/

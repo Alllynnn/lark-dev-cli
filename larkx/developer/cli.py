@@ -23,11 +23,16 @@ from .constants import (
     IDENTITY_TO_NAME,
     NAME_TO_CALLBACK_MODE,
     NAME_TO_EVENT_MODE,
+    NAME_TO_ROLE_TYPE,
     ROBOT_CARD_MODE_TO_NAME,
+    ROLE_TYPE_TO_NAME,
     SAFE_SETTING_LIST_FIELDS,
     SCOPE_STATUS_TO_NAME,
     VERSION_STATUS_TO_NAME,
+    VISIBLE_SEARCH_TYPE,
 )
+from .context import clear_default_app_id, load_context, resolve_app_id, set_default_app_id
+from .manifest import apply_app_config, diff_app_config, export_app_config
 from .safety import (
     HighRiskBlockedError,
     compute_list_mutation,
@@ -38,6 +43,7 @@ from .safety import (
     suggest_next_version,
     validate_semver,
 )
+from .workflows import PRESETS, add_events_with_scopes, bootstrap_bot, list_presets, ship_version
 
 
 # ── Formatting helpers (pure stdlib, CJK width aware) ────────────────────────
@@ -294,6 +300,13 @@ def _cmd_app(client: DeveloperClient, args: argparse.Namespace) -> None:
         )
         res = client.delete_app(args.app_id, dry_run=args.dry_run)
         emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+    elif act == "set-avatar":
+        res = client.set_app_avatar(args.app_id, args.file, dry_run=args.dry_run)
+        emit_ok(
+            res,
+            json_mode=args.json,
+            render_fn=_render_dry_run if args.dry_run else lambda d: print(f"已更新 {args.app_id} 应用头像: {d.get('avatar', '')}"),
+        )
 
 
 def _cmd_cred(client: DeveloperClient, args: argparse.Namespace) -> None:
@@ -393,6 +406,10 @@ def _cmd_robot(client: DeveloperClient, args: argparse.Namespace) -> None:
             json_mode=args.json,
             render_fn=_render_dry_run if args.dry_run else lambda _: print(f"已切换 {args.app_id} 卡片回调模式为 {args.mode}"),
         )
+    elif act == "update-config":
+        cfg = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
+        res = client.update_robot_config(args.app_id, config=cfg, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
 
 
 def _cmd_scope(client: DeveloperClient, args: argparse.Namespace) -> None:
@@ -568,6 +585,21 @@ def _cmd_event(client: DeveloperClient, args: argparse.Namespace) -> None:
             render_fn=_render_dry_run if args.dry_run else lambda _: print(f"已切换 {args.app_id} 事件订阅模式为 {args.mode}"),
         )
     elif act in ("add", "remove"):
+        if act == "add" and getattr(args, "with_scopes", False):
+            res = add_events_with_scopes(
+                client, args.app_id, list(args.events), mode=getattr(args, "mode", None), dry_run=args.dry_run
+            )
+            emit_ok(
+                res,
+                json_mode=args.json,
+                render_fn=_render_dry_run
+                if args.dry_run
+                else lambda d: print(
+                    f"已添加事件订阅：{', '.join(d['events'])}"
+                    + (f"（并自动补齐依赖权限：{', '.join(d['missing_scopes'])}）" if d["missing_scopes"] else "")
+                ),
+            )
+            return
         if act == "remove":
             require_high_risk_confirmation(
                 action="取消事件订阅 (event remove)",
@@ -859,6 +891,39 @@ def _cmd_version(client: DeveloperClient, args: argparse.Namespace) -> None:
             if args.dry_run
             else lambda d: print(f"已创建版本 {d['app_version']} (versionId={d['result'].get('versionId', '-')})"),
         )
+    elif act == "ship":
+        if args.commit:
+            require_high_risk_confirmation(
+                action="创建并提交版本发布 (version ship --commit)",
+                target=f"{args.app_id} ({args.ver})",
+                yes=args.yes,
+                dry_run=args.dry_run,
+                json_mode=args.json,
+                detail="若企业开启免审规则，提交后将直接发布上线生效！",
+            )
+        res = ship_version(
+            client,
+            args.app_id,
+            version=args.ver,
+            changelog=args.changelog,
+            remark=args.remark,
+            commit=args.commit,
+            dry_run=args.dry_run,
+        )
+        emit_ok(
+            res,
+            json_mode=args.json,
+            render_fn=_render_dry_run
+            if args.dry_run
+            else lambda d: render_kv(
+                f"版本发布流 · {d['app_id']} ({d['version']})",
+                [
+                    ("Version ID", d["version_id"]),
+                    ("是否已提交", "是" if args.commit else "否（仅创建草稿）"),
+                    ("回查状态", d.get("status") or "-"),
+                ],
+            ),
+        )
     elif act in ("commit", "cancel", "release", "delete"):
         labels = {
             "commit": ("提交版本发布/审核 (version commit)", "若企业开启免审规则，提交后将直接发布上线生效！"),
@@ -882,6 +947,413 @@ def _cmd_version(client: DeveloperClient, args: argparse.Namespace) -> None:
             "delete": client.delete_version,
         }
         res = method_map[act](args.app_id, args.version_id, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_use(_client: DeveloperClient | None, args: argparse.Namespace) -> None:
+    if args.clear:
+        removed = clear_default_app_id()
+        emit_ok(
+            {"cleared": removed},
+            json_mode=args.json,
+            render_fn=lambda d: print("已清除默认应用上下文。" if d["cleared"] else "当前未设置默认应用。"),
+        )
+        return
+    if args.app_id:
+        saved = set_default_app_id(args.app_id, label=args.label or "")
+        emit_ok(
+            saved,
+            json_mode=args.json,
+            render_fn=lambda d: print(
+                f"已设置默认应用：{d['app_id']}" + (f" ({d['label']})" if d.get("label") else "")
+            ),
+        )
+        return
+    cur = load_context()
+    try:
+        effective = resolve_app_id(None)
+    except ValueError:
+        effective = None
+    out = {"app_id": effective, "saved": cur}
+    emit_ok(
+        out,
+        json_mode=args.json,
+        render_fn=lambda d: print(
+            f"当前默认应用：{d['app_id']}" if d["app_id"] else "当前未设置默认应用（可执行 `lark-dev use <app_id>`）"
+        ),
+    )
+
+
+def _cmd_config(client: DeveloperClient, args: argparse.Namespace) -> None:
+    act = args.subaction
+    if act == "export":
+        cfg = export_app_config(client, args.app_id)
+        if args.out:
+            out_path = Path(args.out).expanduser()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            emit_ok(
+                {"app_id": args.app_id, "output": str(out_path), "sections": sorted(cfg.keys())},
+                json_mode=args.json,
+                render_fn=lambda d: print(f"已导出 {d['app_id']} 配置快照至 {d['output']}"),
+            )
+            return
+        emit_ok(cfg, json_mode=args.json)
+    elif act == "diff":
+        desired = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
+        sections = set(args.section) if args.section else None
+        current = export_app_config(client, args.app_id)
+        diff = diff_app_config(current, desired, sections=sections)
+        emit_ok(
+            diff,
+            json_mode=args.json,
+            render_fn=lambda d: print("无配置差异。") if not d["has_changes"] else emit_json(d),
+        )
+    elif act == "apply":
+        desired = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
+        sections = set(args.section) if args.section else None
+        disables = []
+        if (sections is None or "robot" in sections) and isinstance(desired.get("robot"), dict) and desired["robot"].get("enabled") is False:
+            disables.append("robot.enabled=false")
+        if (sections is None or "web" in sections) and isinstance(desired.get("web"), dict) and desired["web"].get("enabled") is False:
+            disables.append("web.enabled=false")
+        if args.prune or disables:
+            reasons = []
+            if args.prune:
+                reasons.append("启用 --prune 将移除线上多余的权限、事件、回调、通讯录成员或安全白名单条目")
+            if disables:
+                reasons.append(f"配置将关闭核心能力：{', '.join(disables)}")
+            require_high_risk_confirmation(
+                action="声明式配置高危变更 (config apply)",
+                target=args.app_id,
+                yes=args.yes,
+                dry_run=args.dry_run,
+                json_mode=args.json,
+                detail="；".join(reasons) + "！",
+            )
+        res = apply_app_config(
+            client, args.app_id, desired, dry_run=args.dry_run, prune=args.prune, sections=sections
+        )
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_bootstrap(client: DeveloperClient | None, args: argparse.Namespace) -> None:
+    if args.list_presets:
+        presets = list_presets()
+        emit_ok(
+            presets,
+            json_mode=args.json,
+            render_fn=lambda d: render_table(
+                "内置机器人初始化预设",
+                ["预设名", "说明", "应用权限数", "事件", "回调"],
+                [
+                    [
+                        p["name"],
+                        p["description"],
+                        len(p["scopes_app"]),
+                        ",".join(p["events"]) or "-",
+                        ",".join(p["callbacks"]) or "-",
+                    ]
+                    for p in d
+                ],
+            ),
+        )
+        return
+    if not args.name or not args.desc:
+        raise ValueError("创建应用必须提供 --name 与 --desc（或传 --list-presets 查看预设）")
+    assert client is not None
+    res = bootstrap_bot(
+        client,
+        name=args.name,
+        desc=args.desc,
+        preset=args.preset,
+        lang=args.lang,
+        version=args.ver,
+        changelog=args.changelog,
+        dry_run=args.dry_run,
+    )
+    emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_web(client: DeveloperClient, args: argparse.Namespace) -> None:
+    act = args.subaction
+    if act == "get":
+        data = client.get_web(args.app_id)
+        out = {
+            "app_id": args.app_id,
+            "enabled": bool(data.get("status")),
+            "pc_url": data.get("pcURL") or "",
+            "mobile_url": data.get("mobileURL") or "",
+            "is_open_in_lark": int(data.get("is_open_in_lark") or 0),
+        }
+        emit_ok(
+            out,
+            json_mode=args.json,
+            render_fn=lambda d: render_kv(
+                f"网页应用配置 · {d['app_id']}",
+                [
+                    ("启用状态", "已开启" if d["enabled"] else "未开启"),
+                    ("桌面端主页 (pcURL)", d["pc_url"] or "-"),
+                    ("移动端主页 (mobileURL)", d["mobile_url"] or "-"),
+                    ("飞书内打开方式", d["is_open_in_lark"]),
+                ],
+            ),
+        )
+    elif act == "set":
+        res = client.update_web(
+            args.app_id,
+            status=True,
+            pc_url=args.pc_url,
+            mobile_url=args.mobile_url,
+            is_open_in_lark=args.open_in_lark,
+            dry_run=args.dry_run,
+        )
+        emit_ok(
+            res,
+            json_mode=args.json,
+            render_fn=_render_dry_run if args.dry_run else lambda _: print(f"已更新 {args.app_id} 网页应用配置"),
+        )
+    elif act == "disable":
+        require_high_risk_confirmation(
+            action="关闭网页应用能力 (web disable)",
+            target=args.app_id,
+            yes=args.yes,
+            dry_run=args.dry_run,
+            json_mode=args.json,
+        )
+        res = client.update_web(args.app_id, status=False, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_contact_range(client: DeveloperClient, args: argparse.Namespace) -> None:
+    act = args.subaction
+    if act == "get":
+        data = client.get_contact_range(args.app_id)
+        detail = data.get("contactRangeDetail") or {}
+        out = {
+            "app_id": args.app_id,
+            "equal_to_visible": bool(data.get("equalToVisible")),
+            "detail": normalize_visible_range(detail),
+            "privilege_status": detail.get("privilegeStatus"),
+        }
+        emit_ok(
+            out,
+            json_mode=args.json,
+            render_fn=lambda d: render_kv(
+                f"通讯录数据权限范围 · {d['app_id']}",
+                [
+                    ("与可用范围一致", "是" if d["equal_to_visible"] else "否"),
+                    ("全部成员 (isAll)", d["detail"]["isAll"]),
+                    ("指定成员数", len(d["detail"]["members"])),
+                    ("指定部门数", len(d["detail"]["departments"])),
+                    ("指定用户组数", len(d["detail"]["groups"])),
+                ],
+            ),
+        )
+    elif act == "set":
+        if not args.equal_to_visible and not args.all_staff and not args.member and not args.department and not args.group:
+            raise ValueError("请指定 --equal-to-visible、--all，或至少一个 --member / --department / --group")
+        suggest = {
+            "isAll": 1 if args.all_staff else 0,
+            "members": list(args.member or []),
+            "departments": list(args.department or []),
+            "groups": list(args.group or []),
+        }
+        res = client.update_contact_range(
+            args.app_id,
+            contact_range_suggest=None if args.equal_to_visible else suggest,
+            equal_to_visible=args.equal_to_visible,
+            dry_run=args.dry_run,
+        )
+        emit_ok(
+            res,
+            json_mode=args.json,
+            render_fn=_render_dry_run if args.dry_run else lambda _: print(f"已更新 {args.app_id} 通讯录数据范围"),
+        )
+
+
+def _cmd_role(client: DeveloperClient, args: argparse.Namespace) -> None:
+    act = args.subaction
+    if act == "list":
+        items = client.list_roles(args.app_id)
+        rows = []
+        for item in items:
+            disp = (item.get("displayName") or {}).get("value") or item.get("name") or ""
+            rows.append(
+                {
+                    "user_id": str(item.get("id") or ""),
+                    "name": disp,
+                    "role": ROLE_TYPE_TO_NAME.get(item.get("roleType"), str(item.get("roleType"))),
+                    "role_type": item.get("roleType"),
+                }
+            )
+        emit_ok(
+            rows,
+            json_mode=args.json,
+            render_fn=lambda d: render_table(
+                f"应用协作者列表 · {args.app_id}（共 {len(d)} 人）",
+                ["User ID", "姓名", "角色"],
+                [[r["user_id"], r["name"], r["role"]] for r in d],
+            ),
+        )
+    elif act == "add":
+        rtype = NAME_TO_ROLE_TYPE[args.role.lower()]
+        res = client.add_roles(args.app_id, user_ids=list(args.user_id), role_type=rtype, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+    elif act == "update":
+        rtype = NAME_TO_ROLE_TYPE[args.role.lower()]
+        res = client.update_role(args.app_id, user_id=args.user_id, role_type=rtype, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+    elif act == "remove":
+        require_high_risk_confirmation(
+            action="移除应用协作者 (role remove)",
+            target=f"{args.app_id} / user={args.user_id}",
+            yes=args.yes,
+            dry_run=args.dry_run,
+            json_mode=args.json,
+        )
+        res = client.delete_role(args.app_id, user_id=args.user_id, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_admins(client: DeveloperClient, args: argparse.Namespace) -> None:
+    admins = client.list_admins(args.app_id)
+    rows = [
+        {"user_id": str(a.get("userID") or ""), "name": a.get("name") or "", "en_name": a.get("enName") or ""}
+        for a in admins
+    ]
+    emit_ok(
+        rows,
+        json_mode=args.json,
+        render_fn=lambda d: render_table(
+            f"企业应用审核管理员 · {args.app_id}（共 {len(d)} 人）",
+            ["User ID", "姓名", "英文名"],
+            [[r["user_id"], r["name"], r["en_name"]] for r in d],
+        ),
+    )
+
+
+def _cmd_visible(client: DeveloperClient, args: argparse.Namespace) -> None:
+    stype = VISIBLE_SEARCH_TYPE[args.type.lower()]
+    data = client.search_visible(args.query, search_type=stype, count=args.limit)
+    if stype == 1:
+        items = (data.get("userList") or {}).get("users") or []
+    elif stype == 2:
+        items = (data.get("ouList") or {}).get("ous") or []
+    else:
+        items = (data.get("groupList") or {}).get("groups") or []
+    rows = []
+    for it in items:
+        rows.append(
+            {
+                "id": str(it.get("id") or it.get("userID") or ""),
+                "name": it.get("name") or (it.get("displayName") or {}).get("value") or "",
+                "desc": it.get("departmentName") or it.get("description") or "",
+            }
+        )
+    emit_ok(
+        rows,
+        json_mode=args.json,
+        render_fn=lambda d: render_table(
+            f"组织架构搜索 ({args.type}: {args.query})，共 {len(d)} 项",
+            ["ID", "名称", "部门/说明"],
+            [[r["id"], r["name"], r["desc"]] for r in d],
+        ),
+    )
+
+
+def _cmd_url_preview(client: DeveloperClient, args: argparse.Namespace) -> None:
+    act = args.subaction
+    if act == "list":
+        emit_ok(client.list_url_preview_routes(args.app_id), json_mode=args.json)
+    elif act == "add":
+        res = client.create_url_preview_route(args.app_id, url_match_rule=args.rule, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+    elif act == "remove":
+        require_high_risk_confirmation(
+            action="删除链接预览路由 (url-preview remove)",
+            target=f"{args.app_id} / route={args.route_id}",
+            yes=args.yes,
+            dry_run=args.dry_run,
+            json_mode=args.json,
+        )
+        res = client.delete_url_preview_route(args.app_id, route_id=args.route_id, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+    elif act == "verify":
+        emit_ok(client.verify_url_preview_route(args.app_id, url_match_rule=args.rule), json_mode=args.json)
+
+
+def _cmd_usage(client: DeveloperClient, args: argparse.Namespace) -> None:
+    if args.subaction == "overview":
+        data = client.get_usage_overview(args.app_id, date=args.date)
+        emit_ok(
+            data,
+            json_mode=args.json,
+            render_fn=lambda d: render_kv(
+                f"应用使用概览 · {args.app_id} ({args.date})",
+                [
+                    ("活跃用户 (activeUser)", (d.get("activeUser") or {}).get("value", "-")),
+                    ("新增活跃 (newActiveUser)", (d.get("newActiveUser") or {}).get("value", "-")),
+                    ("累计活跃 (cumulativeActiveUser)", (d.get("cumulativeActiveUser") or {}).get("value", "-")),
+                ],
+            ),
+        )
+    elif args.subaction == "trend":
+        data = client.get_usage_trend(args.app_id, from_date=args.from_date, to_date=args.to_date)
+        emit_ok(data, json_mode=args.json)
+
+
+def _cmd_alarm(client: DeveloperClient, args: argparse.Namespace) -> None:
+    if args.subaction == "list":
+        emit_ok(client.list_alarms(args.app_id), json_mode=args.json)
+    elif args.subaction == "update":
+        if args.del_user:
+            require_high_risk_confirmation(
+                action="移除告警通知人 (alarm update --del-user)",
+                target=f"{args.app_id}: {', '.join(args.del_user)}",
+                yes=args.yes,
+                dry_run=args.dry_run,
+                json_mode=args.json,
+            )
+        res = client.update_alarms(
+            args.app_id,
+            add_user_ids=args.add_user or None,
+            del_user_ids=args.del_user or None,
+            dry_run=args.dry_run,
+        )
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_test_app(client: DeveloperClient, args: argparse.Namespace) -> None:
+    if args.subaction == "bind":
+        res = client.bind_test_app(args.app_id, test_tenant_id=args.tenant_id, dry_run=args.dry_run)
+    else:
+        require_high_risk_confirmation(
+            action="解绑测试企业 (test-app cancel)",
+            target=f"{args.app_id} / tenant={args.tenant_id}",
+            yes=args.yes,
+            dry_run=args.dry_run,
+            json_mode=args.json,
+        )
+        res = client.cancel_test_app(args.app_id, test_tenant_id=args.tenant_id, dry_run=args.dry_run)
+    emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_msg_action(client: DeveloperClient, args: argparse.Namespace) -> None:
+    if args.subaction == "get":
+        emit_ok(client.get_msg_action(args.app_id), json_mode=args.json)
+    else:
+        payload = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
+        res = client.update_msg_action(args.app_id, payload=payload, dry_run=args.dry_run)
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+
+def _cmd_shortcut(client: DeveloperClient, args: argparse.Namespace) -> None:
+    if args.subaction == "get":
+        emit_ok(client.get_shortcuts(args.app_id), json_mode=args.json)
+    else:
+        payload = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
+        res = client.update_shortcuts(args.app_id, payload=payload, dry_run=args.dry_run)
         emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
 
 
@@ -930,6 +1402,50 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     _add_common_flags(p_doc)
     p_doc.set_defaults(dev_handler=_cmd_doctor)
 
+    # use (offline default app context)
+    p_use = domains.add_parser("use", help="查看、设置或清除默认应用上下文 (app_id)")
+    p_use.add_argument("app_id", nargs="?", default=None, help="设为默认的应用 App ID")
+    p_use.add_argument("--label", default="", help="可选备注名称")
+    p_use.add_argument("--clear", action="store_true", default=False, help="清除默认应用上下文")
+    _add_common_flags(p_use)
+    p_use.set_defaults(dev_handler=_cmd_use, no_client=True, skip_app_resolve=True)
+
+    # config (declarative IaC: export / diff / apply)
+    p_cfg = domains.add_parser("config", help="声明式配置同步（export/diff/apply）")
+    s_cfg = p_cfg.add_subparsers(dest="subaction", required=True)
+    p = s_cfg.add_parser("export", help="导出应用无敏感信息配置快照")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("-o", "--out", default="", help="输出 JSON 文件路径（省略则打印到标准输出）")
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_config)
+
+    p = s_cfg.add_parser("diff", help="对比线上应用与本地配置快照差异")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("-f", "--file", required=True, help="目标配置 JSON 文件")
+    p.add_argument("--section", action="append", default=[], help="仅对比指定分段，可重复")
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_config)
+
+    p = s_cfg.add_parser("apply", help="将配置快照同步到目标应用（默认增量只增不删）")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("-f", "--file", required=True, help="目标配置 JSON 文件")
+    p.add_argument("--section", action="append", default=[], help="仅同步指定分段，可重复")
+    p.add_argument("--prune", action="store_true", default=False, help="[高危] 同步移除线上多余条目（须配合 --yes）")
+    _add_common_flags(p, write=True, high_risk=True)
+    p.set_defaults(dev_handler=_cmd_config)
+
+    # bootstrap-bot
+    p_boot = domains.add_parser("bootstrap-bot", help="一键从 0 创建并初始化机器人应用")
+    p_boot.add_argument("--list-presets", action="store_true", default=False, help="列出所有内置预设模板")
+    p_boot.add_argument("--name", default="", help="应用名称")
+    p_boot.add_argument("--desc", default="", help="应用简介")
+    p_boot.add_argument("--preset", choices=sorted(PRESETS.keys()), default="im-bot", help="预设模板")
+    p_boot.add_argument("--lang", default="zh_cn")
+    p_boot.add_argument("--version", dest="ver", default="1.0.0")
+    p_boot.add_argument("--changelog", default="Initial release")
+    _add_common_flags(p_boot, write=True)
+    p_boot.set_defaults(dev_handler=_cmd_bootstrap)
+
     # app
     p_app = domains.add_parser("app", help="应用管理（list/get/create/update-base/stop/delete）")
     s_app = p_app.add_subparsers(dest="subaction", required=True)
@@ -939,7 +1455,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     p.set_defaults(dev_handler=_cmd_app)
 
     p = s_app.add_parser("get", help="查看应用详情")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_app)
 
@@ -965,11 +1481,17 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
         _add_common_flags(p, write=True, high_risk=True)
         p.set_defaults(dev_handler=_cmd_app)
 
+    p = s_app.add_parser("set-avatar", help="上传并更新应用头像")
+    p.add_argument("app_id")
+    p.add_argument("file", help="本地图片路径（PNG/JPG）")
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_app)
+
     # cred
     p_cred = domains.add_parser("cred", help="应用凭证（get/reset）")
     s_cred = p_cred.add_subparsers(dest="subaction", required=True)
     p = s_cred.add_parser("get", help="查看 App ID / App Secret（默认脱敏）")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     p.add_argument("--reveal", action="store_true", default=False, help="显示明文 App Secret")
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_cred)
@@ -983,7 +1505,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     p_rob = domains.add_parser("robot", help="机器人能力（get/enable/disable/card-mode）")
     s_rob = p_rob.add_subparsers(dest="subaction", required=True)
     p = s_rob.add_parser("get", help="查看机器人配置")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_robot)
 
@@ -1004,11 +1526,17 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     _add_common_flags(p, write=True)
     p.set_defaults(dev_handler=_cmd_robot)
 
+    p = s_rob.add_parser("update-config", help="通过 JSON 文件更新机器人高级配置/菜单")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--file", required=True, help="机器人配置 JSON 文件")
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_robot)
+
     # scope
     p_sc = domains.add_parser("scope", help="权限范围（list/search/add/remove）")
     s_sc = p_sc.add_subparsers(dest="subaction", required=True)
     p = s_sc.add_parser("list", help="列出已申请/已开通权限")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     p.add_argument("--identity", choices=["all", "app", "user"], default="all")
     p.add_argument("-q", "--query", default="")
     _add_common_flags(p)
@@ -1041,7 +1569,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     p_ev = domains.add_parser("event", help="事件订阅（get/search/mode/add/remove/reset-token）")
     s_ev = p_ev.add_subparsers(dest="subaction", required=True)
     p = s_ev.add_parser("get", help="查看事件订阅配置")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     p.add_argument("--reveal", action="store_true", default=False)
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_event)
@@ -1060,10 +1588,11 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     _add_common_flags(p, write=True)
     p.set_defaults(dev_handler=_cmd_event)
 
-    p = s_ev.add_parser("add", help="添加事件订阅")
+    p = s_ev.add_parser("add", help="添加事件订阅（--with-scopes 自动补齐缺失依赖权限）")
     p.add_argument("app_id")
     p.add_argument("events", nargs="+")
     p.add_argument("--mode", choices=["websocket", "webhook"], default=None)
+    p.add_argument("--with-scopes", action="store_true", default=False, help="自动检查并补齐事件依赖的 API 权限")
     _add_common_flags(p, write=True)
     p.set_defaults(dev_handler=_cmd_event)
 
@@ -1084,7 +1613,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     p_cb = domains.add_parser("callback", help="回调订阅（get/search/mode/add/remove）")
     s_cb = p_cb.add_subparsers(dest="subaction", required=True)
     p = s_cb.add_parser("get", help="查看回调订阅配置")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_callback)
 
@@ -1118,7 +1647,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     p_sec = domains.add_parser("security", help="安全设置（get/redirect-url/ip-whitelist/safe-domain/refresh-token）")
     s_sec = p_sec.add_subparsers(dest="subaction", required=True)
     p = s_sec.add_parser("get", help="查看安全设置")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_security)
 
@@ -1150,7 +1679,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     )
     s_ver = p_ver.add_subparsers(dest="subaction", required=True)
     p = s_ver.add_parser("list", help="列出历史版本")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     p.add_argument("--limit", type=int, default=20)
     _add_common_flags(p)
     p.set_defaults(dev_handler=_cmd_version)
@@ -1167,18 +1696,27 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
         ("audit-rule", "查看审批规则"),
     ):
         p = s_ver.add_parser(act, help=help_txt)
-        p.add_argument("app_id")
+        p.add_argument("app_id", nargs="?", default=None)
         _add_common_flags(p)
         p.set_defaults(dev_handler=_cmd_version)
 
     p = s_ver.add_parser("create", help="创建新版本草稿（--version auto 自动递增）")
-    p.add_argument("app_id")
+    p.add_argument("app_id", nargs="?", default=None)
     p.add_argument("--version", dest="ver", default="auto")
     p.add_argument("--changelog", required=True)
     p.add_argument("--remark", default="")
     p.add_argument("--pc-ability", default="")
     p.add_argument("--mobile-ability", default="")
     _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_version)
+
+    p = s_ver.add_parser("ship", help="一键版本发布流：查看 diff -> 创建草稿 -> 可选 --commit --yes 提交并回查状态")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--version", dest="ver", default="auto")
+    p.add_argument("--changelog", required=True)
+    p.add_argument("--remark", default="")
+    p.add_argument("--commit", action="store_true", default=False, help="[高危] 创建后直接提交审核/发布（须配合 --yes）")
+    _add_common_flags(p, write=True, high_risk=True)
     p.set_defaults(dev_handler=_cmd_version)
 
     for act, help_txt in (
@@ -1193,6 +1731,178 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
         _add_common_flags(p, write=True, high_risk=True)
         p.set_defaults(dev_handler=_cmd_version)
 
+    # web app
+    p_web = domains.add_parser("web", help="网页应用能力（get/set/disable）")
+    s_web = p_web.add_subparsers(dest="subaction", required=True)
+    p = s_web.add_parser("get", help="查看网页应用配置")
+    p.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_web)
+
+    p = s_web.add_parser("set", help="启用并设置网页应用主页 URL")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--pc-url", default=None)
+    p.add_argument("--mobile-url", default=None)
+    p.add_argument("--open-in-lark", type=int, default=None, choices=[0, 1])
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_web)
+
+    p = s_web.add_parser("disable", help="[高危] 关闭网页应用能力")
+    p.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p, write=True, high_risk=True)
+    p.set_defaults(dev_handler=_cmd_web)
+
+    # contact-range
+    p_cr = domains.add_parser("contact-range", help="通讯录数据权限范围（get/set）")
+    s_cr = p_cr.add_subparsers(dest="subaction", required=True)
+    p = s_cr.add_parser("get", help="查看通讯录数据权限范围")
+    p.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_contact_range)
+
+    p = s_cr.add_parser("set", help="设置通讯录数据权限范围")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--equal-to-visible", action="store_true", default=False, help="与可用范围保持一致")
+    p.add_argument("--all", dest="all_staff", action="store_true", default=False, help="全部员工")
+    p.add_argument("--member", action="append", default=[])
+    p.add_argument("--department", action="append", default=[])
+    p.add_argument("--group", action="append", default=[])
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_contact_range)
+
+    # role
+    p_role = domains.add_parser("role", help="应用协作者角色管理（list/add/update/remove）")
+    s_role = p_role.add_subparsers(dest="subaction", required=True)
+    p = s_role.add_parser("list", help="列出应用协作者")
+    p.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_role)
+
+    p = s_role.add_parser("add", help="添加应用协作者")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--user-id", action="append", required=True)
+    p.add_argument("--role", choices=["admin", "developer", "operation"], default="developer")
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_role)
+
+    p = s_role.add_parser("update", help="修改协作者角色")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--user-id", required=True)
+    p.add_argument("--role", choices=["admin", "developer", "operation"], required=True)
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_role)
+
+    p = s_role.add_parser("remove", help="[高危] 移除应用协作者")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--user-id", required=True)
+    _add_common_flags(p, write=True, high_risk=True)
+    p.set_defaults(dev_handler=_cmd_role)
+
+    # admins
+    p_adm = domains.add_parser("admins", help="查看企业应用审核管理员列表")
+    p_adm.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p_adm)
+    p_adm.set_defaults(dev_handler=_cmd_admins)
+
+    # visible
+    p_vis = domains.add_parser("visible", help="搜索组织架构成员/部门/用户组 ID")
+    s_vis = p_vis.add_subparsers(dest="subaction", required=True)
+    p = s_vis.add_parser("search", help="按名称搜索用户、部门或用户组")
+    p.add_argument("query")
+    p.add_argument("--type", choices=["user", "department", "group"], default="user")
+    p.add_argument("--limit", type=int, default=20)
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_visible)
+
+    # url-preview
+    p_up = domains.add_parser("url-preview", help="链接预览路由配置（list/add/remove/verify）")
+    s_up = p_up.add_subparsers(dest="subaction", required=True)
+    p = s_up.add_parser("list", help="列出链接预览规则")
+    p.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_url_preview)
+
+    p = s_up.add_parser("add", help="新增链接预览匹配规则")
+    p.add_argument("app_id")
+    p.add_argument("rule")
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_url_preview)
+
+    p = s_up.add_parser("remove", help="[高危] 删除链接预览匹配规则")
+    p.add_argument("app_id")
+    p.add_argument("route_id")
+    _add_common_flags(p, write=True, high_risk=True)
+    p.set_defaults(dev_handler=_cmd_url_preview)
+
+    p = s_up.add_parser("verify", help="校验链接预览 URL 规则")
+    p.add_argument("app_id")
+    p.add_argument("rule")
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_url_preview)
+
+    # usage
+    p_usg = domains.add_parser("usage", help="应用运营使用统计（overview/trend）")
+    s_usg = p_usg.add_subparsers(dest="subaction", required=True)
+    p = s_usg.add_parser("overview", help="查看指定日期使用概览")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--date", required=True, help="YYYY-MM-DD")
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_usage)
+
+    p = s_usg.add_parser("trend", help="查看日期区间活跃趋势")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--from", dest="from_date", required=True, help="开始日期 YYYY-MM-DD")
+    p.add_argument("--to", dest="to_date", required=True, help="结束日期 YYYY-MM-DD")
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_usage)
+
+    # alarm
+    p_al = domains.add_parser("alarm", help="应用监控告警通知人（list/update）")
+    s_al = p_al.add_subparsers(dest="subaction", required=True)
+    p = s_al.add_parser("list", help="列出告警通知人")
+    p.add_argument("app_id", nargs="?", default=None)
+    _add_common_flags(p)
+    p.set_defaults(dev_handler=_cmd_alarm)
+
+    p = s_al.add_parser("update", help="增删告警通知人")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--add-user", action="append", default=[])
+    p.add_argument("--del-user", action="append", default=[])
+    _add_common_flags(p, write=True, high_risk=True)
+    p.set_defaults(dev_handler=_cmd_alarm)
+
+    # test-app
+    p_ta = domains.add_parser("test-app", help="测试企业绑定管理（bind/cancel）")
+    s_ta = p_ta.add_subparsers(dest="subaction", required=True)
+    p = s_ta.add_parser("bind", help="绑定测试企业")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--tenant-id", required=True)
+    _add_common_flags(p, write=True)
+    p.set_defaults(dev_handler=_cmd_test_app)
+
+    p = s_ta.add_parser("cancel", help="[高危] 解绑测试企业")
+    p.add_argument("app_id", nargs="?", default=None)
+    p.add_argument("--tenant-id", required=True)
+    _add_common_flags(p, write=True, high_risk=True)
+    p.set_defaults(dev_handler=_cmd_test_app)
+
+    # msg-action & shortcut
+    for dom, handler, title in (
+        ("msg-action", _cmd_msg_action, "消息快捷操作配置（get/update）"),
+        ("shortcut", _cmd_shortcut, "消息快捷方式配置（get/update）"),
+    ):
+        p_d = domains.add_parser(dom, help=title)
+        s_d = p_d.add_subparsers(dest="subaction", required=True)
+        p = s_d.add_parser("get", help="查看当前配置")
+        p.add_argument("app_id", nargs="?", default=None)
+        _add_common_flags(p)
+        p.set_defaults(dev_handler=handler)
+        p = s_d.add_parser("update", help="通过 JSON 文件更新配置")
+        p.add_argument("app_id", nargs="?", default=None)
+        p.add_argument("--file", required=True)
+        _add_common_flags(p, write=True)
+        p.set_defaults(dev_handler=handler)
+
     # raw
     p_raw = domains.add_parser("raw", help="通用逃生通道：直接调用任意 /developers/* 端点")
     p_raw.add_argument("method", choices=["GET", "POST", "PUT", "PATCH", "DELETE"])
@@ -1206,8 +1916,20 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
 def run_dev(args: argparse.Namespace) -> int:
     json_mode = bool(getattr(args, "json", False))
     try:
+        # Resolve default app_id from `lark-dev use` context when omitted on single-app commands
+        if not getattr(args, "skip_app_resolve", False) and hasattr(args, "app_id") and args.app_id is None:
+            args.app_id = resolve_app_id(None)
+
+        if getattr(args, "no_client", False) or (
+            getattr(args, "domain", None) == "bootstrap-bot" and getattr(args, "list_presets", False)
+        ):
+            args.dev_handler(None, args)
+            return 0
+
         with _make_client(args) as client:
             args.dev_handler(client, args)
+        return 0
+    except BrokenPipeError:
         return 0
     except HighRiskBlockedError as exc:
         emit_error(str(exc), json_mode=json_mode, error_type="high_risk_blocked")

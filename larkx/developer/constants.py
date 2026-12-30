@@ -104,6 +104,30 @@ SAFE_SETTING_LIST_FIELDS = (
     "schemaURL",
 )
 
+# App collaborator role types (Xo.p_ in open.feishu.cn/app bundle)
+ROLE_TYPE_TO_NAME = {
+    1: "owner",
+    2: "admin",
+    4: "developer",
+    8: "operation",
+}
+NAME_TO_ROLE_TYPE = {
+    "owner": 1,
+    "admin": 2,
+    "developer": 4,
+    "dev": 4,
+    "operation": 8,
+    "ops": 8,
+}
+
+# Visible search target types
+VISIBLE_SEARCH_TYPE = {
+    "user": 1,
+    "department": 2,
+    "dept": 2,
+    "group": 3,
+}
+
 SENSITIVE_KEY_TOKENS = (
     "secret",
     "token",

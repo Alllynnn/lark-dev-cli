@@ -195,6 +195,59 @@ class TestDeveloperClient(unittest.TestCase):
             self.assertEqual(c.cookies["session"], "env_sess")
             c.close()
 
+    def test_extended_p0_p1_endpoints_dry_run_and_payloads(self):
+        client, sess = self._mock_client()
+        sess.get.return_value = FakeResponse(200, text='window.csrfToken="tok1"')
+
+        # Web app update dry-run
+        w = client.update_web(
+            "cli_test", status=True, pc_url="https://pc.example.com", mobile_url="https://m.example.com", is_open_in_lark=1, dry_run=True
+        )
+        self.assertTrue(w["dry_run"])
+        self.assertEqual(w["path"], "/developers/v1/web/update/cli_test")
+        self.assertEqual(w["body"]["pcURL"], "https://pc.example.com")
+
+        # Contact range update dry-run
+        cr = client.update_contact_range(
+            "cli_test",
+            contact_range_suggest={"departments": [], "members": [], "groups": [], "isAll": 1},
+            equal_to_visible=True,
+            dry_run=True,
+        )
+        self.assertEqual(cr["path"], "/developers/v1/contact_range/update/cli_test")
+        self.assertTrue(cr["body"]["equalToVisible"])
+
+        # Role add / delete dry-run
+        r_add = client.add_roles("cli_test", user_ids=["7001"], role_type=4, dry_run=True)
+        self.assertEqual(r_add["body"], {"userIds": ["7001"], "roleType": 4})
+        r_del = client.delete_role("cli_test", user_id="7001", dry_run=True)
+        self.assertEqual(r_del["body"], {"userID": "7001"})
+
+        # URL preview / alarms / test-app dry-run
+        u = client.create_url_preview_route("cli_test", url_match_rule="https://doc.example.com/*", dry_run=True)
+        self.assertEqual(u["path"], "/developers/v2/url_preview/route_config/create/cli_test")
+        a = client.update_alarms("cli_test", add_user_ids=["7001"], dry_run=True)
+        self.assertEqual(a["body"], {"addUserIds": ["7001"]})
+        t = client.bind_test_app("cli_test", test_tenant_id="9001", dry_run=True)
+        self.assertEqual(t["body"], {"testTenantId": "9001"})
+
+        # Avatar upload dry-run with real temp file
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "logo.png"
+            img.write_bytes(b"\x89PNG\r\n\x1a\n")
+            av = client.set_app_avatar("cli_test", img, dry_run=True)
+            self.assertTrue(av["dry_run"])
+            self.assertEqual(len(av["steps"]), 2)
+
+        # Read calls: visible search & usage overview
+        sess.request.return_value = FakeResponse(200, json_data={"code": 0, "data": {"userList": {"users": []}}})
+        client.search_visible("Alice", search_type=1)
+        self.assertEqual(sess.request.call_args.kwargs["json"]["searchType"], 1)
+
+        sess.request.return_value = FakeResponse(200, json_data={"code": 0, "data": {"activeUser": {"value": 5}}})
+        ov = client.get_usage_overview("cli_test", date="2026-12-29")
+        self.assertEqual(ov["activeUser"]["value"], 5)
+
 
 class TestDeveloperCLI(unittest.TestCase):
     def _invoke(self, argv, mock_client):
@@ -251,6 +304,129 @@ class TestDeveloperCLI(unittest.TestCase):
         self.assertEqual(rc, 0)
         body = json.loads(out)
         self.assertEqual(body["data"]["diff"]["added"], ["https://b.example.com/cb"])
+
+    def test_new_cli_commands_and_guards(self):
+        mc = MagicMock()
+        mc.__enter__.return_value = mc
+
+        # bootstrap-bot --list-presets works offline without client
+        rc, out, _ = self._invoke(["bootstrap-bot", "--list-presets", "--json"], mc)
+        self.assertEqual(rc, 0)
+        presets = json.loads(out)["data"]
+        self.assertTrue(any(p["name"] == "card-agent" for p in presets))
+
+        # version ship --commit without --yes blocked with exit code 2
+        rc2, out2, _ = self._invoke(
+            ["version", "ship", "cli_test", "--changelog", "release", "--commit", "--json"], mc
+        )
+        self.assertEqual(rc2, 2)
+        self.assertEqual(json.loads(out2)["error"]["type"], "high_risk_blocked")
+
+        # role remove without --yes blocked with exit code 2
+        rc3, out3, _ = self._invoke(
+            ["role", "remove", "cli_test", "--user-id", "7001", "--json"], mc
+        )
+        self.assertEqual(rc3, 2)
+
+        # config apply --prune without --yes blocked with exit code 2
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "cfg.json"
+            cfg_file.write_text('{"schema_version": 1}', encoding="utf-8")
+            rc4, out4, _ = self._invoke(
+                ["config", "apply", "cli_test", "-f", str(cfg_file), "--prune", "--json"], mc
+            )
+            self.assertEqual(rc4, 2)
+
+        # Default app context fallback via LARKX_DEV_APP_ID
+        mc.get_web.return_value = {"status": True, "pcURL": "https://pc.example.com", "mobileURL": "", "is_open_in_lark": 1}
+        with patch.dict(os.environ, {"LARKX_DEV_APP_ID": "cli_from_env"}):
+            rc5, out5, _ = self._invoke(["web", "get", "--json"], mc)
+            self.assertEqual(rc5, 0)
+            self.assertEqual(json.loads(out5)["data"]["app_id"], "cli_from_env")
+
+        # Blocking fix #1: config apply disabling robot/web requires --yes
+        with tempfile.TemporaryDirectory() as tmp:
+            disable_cfg = Path(tmp) / "disable.json"
+            disable_cfg.write_text(
+                '{"schema_version": 1, "robot": {"enabled": false}, "web": {"enabled": false}}',
+                encoding="utf-8",
+            )
+            rc6, out6, _ = self._invoke(
+                ["config", "apply", "cli_test", "-f", str(disable_cfg), "--json"], mc
+            )
+            self.assertEqual(rc6, 2)
+            self.assertEqual(json.loads(out6)["error"]["type"], "high_risk_blocked")
+
+    def test_blocking_fixes_url_redaction_and_additive_contact_range(self):
+        from larkx.developer.manifest import apply_app_config, export_app_config
+        from larkx.developer.safety import sanitize_url_credentials
+
+        # Blocking fix #3: URL credentials and sensitive query params are redacted on export
+        self.assertEqual(
+            sanitize_url_credentials("https://u:p@hooks.example.com/cb?token=CANARY&ok=1"),
+            "https://hooks.example.com/cb?token=%3CREDACTED%3E&ok=1",
+        )
+        mc = MagicMock()
+        mc.get_app.return_value = {"name": "demo", "desc": "d", "primaryLang": "zh_cn", "i18n": {}}
+        mc.get_robot.return_value = {
+            "enable": True,
+            "cardCallbackMode": 1,
+            "cardRequestUrl": "https://card.example.com/hook?secret=TOPSECRET",
+        }
+        mc.get_web.return_value = {"status": False, "pcURL": "", "mobileURL": "", "is_open_in_lark": 0}
+        mc.get_applied_scopes.return_value = []
+        mc.get_event.return_value = {
+            "eventMode": 1,
+            "events": [],
+            "verificationUrl": "https://ev.example.com/in?token=CANARY",
+        }
+        mc.get_callback.return_value = {"callbackMode": 4, "callbacks": [], "verificationUrl": ""}
+        mc.get_safe_setting.return_value = {
+            "allowRefreshToken": True,
+            "redirectURL": ["https://auth.example.com/cb?api_key=MYKEY"],
+            "ipWhiteList": [],
+            "safeWebURL": [],
+            "safeServerDomain": [],
+            "gadgetSafeURL": [],
+            "schemaURL": [],
+        }
+        mc.get_contact_range.return_value = {
+            "equalToVisible": False,
+            "contactRangeDetail": {"isAll": 0, "members": ["a", "b"], "departments": [], "groups": []},
+        }
+        mc.get_online_visible.return_value = {"whiteList": {"isAll": 0}, "blackList": {"isAll": 0}}
+
+        exported = export_app_config(mc, "cli_test")
+        dumped = json.dumps(exported)
+        self.assertNotIn("CANARY", dumped)
+        self.assertNotIn("TOPSECRET", dumped)
+        self.assertNotIn("MYKEY", dumped)
+
+        # Blocking fix #2: additive apply (prune=False) never removes contact_range members
+        res_add = apply_app_config(
+            mc,
+            "cli_test",
+            {"schema_version": 1, "contact_range": {"detail": {"members": ["a"]}}},
+            dry_run=False,
+            prune=False,
+        )
+        mc.update_contact_range.assert_not_called()
+        self.assertEqual(res_add["skipped_removals"]["contact_range"]["detail.members"], ["b"])
+
+        # With prune=True, removal is executed
+        res_prune = apply_app_config(
+            mc,
+            "cli_test",
+            {"schema_version": 1, "contact_range": {"detail": {"members": ["a"]}}},
+            dry_run=False,
+            prune=True,
+        )
+        mc.update_contact_range.assert_called_once()
+        self.assertEqual(
+            mc.update_contact_range.call_args.kwargs["contact_range_suggest"]["members"],
+            ["a"],
+        )
+        self.assertEqual(res_prune["skipped_removals"], {})
 
 
 if __name__ == "__main__":

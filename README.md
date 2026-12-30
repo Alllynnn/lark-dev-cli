@@ -10,7 +10,10 @@
 
 ### 你的飞书 AI 助手 & 开发者后台自动化 CLI 🚀
 
+[![CI](https://github.com/Alllynnn/lark-dev-cli/actions/workflows/test.yml/badge.svg)](https://github.com/Alllynnn/lark-dev-cli/actions/workflows/test.yml)
 [![Python Version](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
+
+[English README](README.en.md) · [开发者后台 CLI 完整文档](docs/developer-cli.md) · [AI Agent Skill](skills/lark-dev-cli/SKILL.md)
 
 > 本仓库基于开源项目 [cv-cat/LarkAgentX](https://github.com/cv-cat/LarkAgentX) 二次开发，在完整保留飞书/Lark 网页版消息通道与本地 coding agent 能力的基础上，新增**飞书/Lark 开发者后台自动化配置 CLI（`lark dev` / `lark-dev`）**，支持零浏览器依赖完成应用、凭证、机器人、权限、事件订阅/回调、安全设置与版本发布等高频后台操作。
 
@@ -46,7 +49,7 @@ Lark Agentx 是一个现代化的 Python 应用程序，能够:
 
 ## ✨ 功能特点
 
-- **开发者后台 CLI（新增）**: `lark dev` / `lark-dev` 直接复用 `lark auth` 登录态，纯 HTTP + CSRF 完成应用管理、凭证脱敏读取、机器人开关、权限批量勾选/移除、事件与回调模式切换/增删、安全设置与版本创建/提交发布；所有写操作支持 `--dry-run` 预览，高危操作强制 `--yes` 二次确认，详见 [docs/developer-cli.md](docs/developer-cli.md)
+- **开发者后台 CLI（新增）**: `lark dev` / `lark-dev` 直接复用 `lark auth` 登录态，纯 HTTP + CSRF 完成应用管理、凭证脱敏读取、机器人与网页应用配置、权限批量勾选/移除、通讯录数据范围、协作者角色、事件与回调模式切换（含 `--with-scopes` 自动补依赖权限）、安全设置、**声明式配置同步（`config export/diff/apply`）**、**一键建机器人（`bootstrap-bot`）** 与 **版本发布流（`version ship`）**；支持 `lark-dev use <app_id>` 默认上下文与内置 AI Agent Skill（`npx skills add Alllynnn/lark-dev-cli -y`），详见 [docs/developer-cli.md](docs/developer-cli.md)
 - **扫码登录**: `lark auth qr` 终端出二维码，飞书 App 扫码即登；凭证持久化到 `~/.larkx/credentials.json`，失效时交互菜单重登(扫码/粘贴 cookie)
 - **消息监听**: WS 长连接(自动 ACK + 30s 应用层心跳),25 种消息类型全量解码(文本/图片/卡片/富文本/文件/合并转发…)
 - **数字人**: 消息按 `chat_id + scope + anchor` 对话边界 FIFO 排队,XML 交给本地 coding agent,它自己决定回不回、回什么,并自己执行 `lark send` 发出
@@ -89,8 +92,9 @@ project/
 │   ├── storage/            # 消息存储(SQLAlchemy: SQLite 默认,MySQL 可切)
 │   ├── developer/          # 开发者后台 CLI & Python SDK (client / cli / safety / constants)
 │   └── agent/              # 本地 coding agent 接入(Claude Code;触发规则;命令控制)
-├── docs/developer-cli.md   # 开发者后台 CLI 完整命令与安全说明
-├── tests/test_developer.py # 开发者后台模块离线单测
+├── docs/developer-cli.md      # 开发者后台 CLI 完整命令与安全说明
+├── skills/lark-dev-cli/       # Claude Code / Codex / OpenClaw 可安装的 Agent Skill
+├── tests/test_developer*.py   # 开发者后台模块与工作流离线单测
 ├── main.py                 # 产品入口: python main.py = lark listen --agent
 ├── dev/proto_pipeline/     # 维护者工具: 协议更新后重新提取 proto/cmd 的管线
 ├── static/resource/        # 图片资源
