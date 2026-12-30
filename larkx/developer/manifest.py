@@ -193,11 +193,12 @@ def apply_app_config(
     dry_run: bool = False,
     prune: bool = False,
     sections: set[str] | None = None,
+    current: dict | None = None,
 ) -> dict:
     """Apply the diff in dependency order, retaining extra list entries unless pruning."""
     if type(prune) is not bool:
         raise ValueError("prune 必须是布尔值")
-    current = export_app_config(client, app_id)
+    current = current if current is not None else export_app_config(client, app_id)
     diff = diff_app_config(current, desired, sections=sections)
     changes = diff["changes"]
     actions = []

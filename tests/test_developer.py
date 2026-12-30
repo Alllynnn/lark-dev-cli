@@ -344,11 +344,29 @@ class TestDeveloperCLI(unittest.TestCase):
             self.assertEqual(rc5, 0)
             self.assertEqual(json.loads(out5)["data"]["app_id"], "cli_from_env")
 
-        # Blocking fix #1: config apply disabling robot/web requires --yes
+        # Blocking fix #1: config apply disabling an ACTUALLY-ENABLED robot/web requires --yes,
+        # while unchanged enabled=false does NOT false-positive block.
+        mc.get_app.return_value = {"name": "demo", "desc": "d", "primaryLang": "zh_cn", "i18n": {}}
+        mc.get_robot.return_value = {"enable": True, "cardCallbackMode": 4, "cardRequestUrl": ""}
+        mc.get_web.return_value = {"status": False, "pcURL": "", "mobileURL": "", "is_open_in_lark": 0}
+        mc.get_applied_scopes.return_value = []
+        mc.get_event.return_value = {"eventMode": 4, "events": [], "verificationUrl": ""}
+        mc.get_callback.return_value = {"callbackMode": 4, "callbacks": [], "verificationUrl": ""}
+        mc.get_safe_setting.return_value = {
+            "allowRefreshToken": True,
+            "redirectURL": [],
+            "ipWhiteList": [],
+            "safeWebURL": [],
+            "safeServerDomain": [],
+            "gadgetSafeURL": [],
+            "schemaURL": [],
+        }
+        mc.get_contact_range.return_value = {"equalToVisible": True, "contactRangeDetail": {"isAll": 1}}
+        mc.get_online_visible.return_value = {"whiteList": {"isAll": 1}, "blackList": {"isAll": 0}}
         with tempfile.TemporaryDirectory() as tmp:
             disable_cfg = Path(tmp) / "disable.json"
             disable_cfg.write_text(
-                '{"schema_version": 1, "robot": {"enabled": false}, "web": {"enabled": false}}',
+                '{"schema_version": 1, "robot": {"enabled": false}}',
                 encoding="utf-8",
             )
             rc6, out6, _ = self._invoke(
@@ -356,6 +374,18 @@ class TestDeveloperCLI(unittest.TestCase):
             )
             self.assertEqual(rc6, 2)
             self.assertEqual(json.loads(out6)["error"]["type"], "high_risk_blocked")
+
+            # Unchanged web.enabled=false should NOT false-positive block
+            unchanged_cfg = Path(tmp) / "unchanged.json"
+            unchanged_cfg.write_text(
+                '{"schema_version": 1, "web": {"enabled": false}}',
+                encoding="utf-8",
+            )
+            rc7, out7, _ = self._invoke(
+                ["config", "apply", "cli_test", "-f", str(unchanged_cfg), "--json"], mc
+            )
+            self.assertEqual(rc7, 0)
+            self.assertFalse(json.loads(out7)["data"]["diff"]["has_changes"])
 
     def test_blocking_fixes_url_redaction_and_additive_contact_range(self):
         from larkx.developer.manifest import apply_app_config, export_app_config

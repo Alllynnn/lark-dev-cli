@@ -829,13 +829,18 @@ def _cmd_version(client: DeveloperClient, args: argparse.Namespace) -> None:
         data = client.get_version_diff(args.app_id)
         cs = data.get("ChangeScope") or {}
         arc = data.get("applyReasonConfig") or {}
+        scope_names = cs.get("scopeNames") or {}
+
+        def _fmt_scopes(ids: list[Any]) -> list[str]:
+            return [str(scope_names.get(str(x)) or x) for x in (ids or [])]
+
         out = {
             "app_id": args.app_id,
-            "add_tenant_scopes": cs.get("addTenantTypeScopes") or [],
-            "add_user_scopes": cs.get("addUserTypeScopes") or [],
-            "remove_tenant_scopes": cs.get("removeTenantTypeScopes") or [],
-            "remove_user_scopes": cs.get("removeUserTypeScopes") or [],
-            "scope_names": cs.get("scopeNames") or {},
+            "add_tenant_scopes": _fmt_scopes(cs.get("addTenantTypeScopes") or []),
+            "add_user_scopes": _fmt_scopes(cs.get("addUserTypeScopes") or []),
+            "remove_tenant_scopes": _fmt_scopes(cs.get("removeTenantTypeScopes") or []),
+            "remove_user_scopes": _fmt_scopes(cs.get("removeUserTypeScopes") or []),
+            "scope_names": scope_names,
             "is_auto_audit": bool(arc.get("isAutoAudit")),
             "raw": data,
         }
@@ -1012,27 +1017,47 @@ def _cmd_config(client: DeveloperClient, args: argparse.Namespace) -> None:
     elif act == "apply":
         desired = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
         sections = set(args.section) if args.section else None
-        disables = []
-        if (sections is None or "robot" in sections) and isinstance(desired.get("robot"), dict) and desired["robot"].get("enabled") is False:
-            disables.append("robot.enabled=false")
-        if (sections is None or "web" in sections) and isinstance(desired.get("web"), dict) and desired["web"].get("enabled") is False:
-            disables.append("web.enabled=false")
-        if args.prune or disables:
-            reasons = []
-            if args.prune:
-                reasons.append("启用 --prune 将移除线上多余的权限、事件、回调、通讯录成员或安全白名单条目")
-            if disables:
-                reasons.append(f"配置将关闭核心能力：{', '.join(disables)}")
+        current_cfg = None
+        if args.prune:
             require_high_risk_confirmation(
-                action="声明式配置高危变更 (config apply)",
+                action="声明式配置高危变更 (config apply --prune)",
                 target=args.app_id,
                 yes=args.yes,
                 dry_run=args.dry_run,
                 json_mode=args.json,
-                detail="；".join(reasons) + "！",
+                detail="启用 --prune 将移除线上多余的权限、事件、回调、通讯录成员或安全白名单条目！",
             )
+        elif not args.dry_run and not args.yes:
+            wants_disable = (
+                ((sections is None or "robot" in sections) and isinstance(desired.get("robot"), dict) and desired["robot"].get("enabled") is False)
+                or ((sections is None or "web" in sections) and isinstance(desired.get("web"), dict) and desired["web"].get("enabled") is False)
+            )
+            if wants_disable:
+                current_cfg = export_app_config(client, args.app_id)
+                preview_diff = diff_app_config(current_cfg, desired, sections=sections)
+                changes = preview_diff["changes"]
+                disables = []
+                if changes.get("robot", {}).get("enabled", {}).get("to") is False:
+                    disables.append("robot.enabled=false")
+                if changes.get("web", {}).get("enabled", {}).get("to") is False:
+                    disables.append("web.enabled=false")
+                if disables:
+                    require_high_risk_confirmation(
+                        action="声明式配置高危变更 (config apply)",
+                        target=args.app_id,
+                        yes=args.yes,
+                        dry_run=args.dry_run,
+                        json_mode=args.json,
+                        detail=f"配置将关闭线上已启用的核心能力：{', '.join(disables)}！",
+                    )
         res = apply_app_config(
-            client, args.app_id, desired, dry_run=args.dry_run, prune=args.prune, sections=sections
+            client,
+            args.app_id,
+            desired,
+            dry_run=args.dry_run,
+            prune=args.prune,
+            sections=sections,
+            current=current_cfg,
         )
         emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
 
