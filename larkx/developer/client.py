@@ -374,7 +374,9 @@ class DeveloperClient:
 
     def reset_secret(self, app_id: str, *, dry_run: bool = False) -> dict[str, Any]:
         aid = validate_id(app_id, "app_id")
-        return self.request("POST", f"/v1/secret/reset/{aid}", body={}, write=True, dry_run=dry_run)
+        return self.request(
+            "POST", f"/v1/secret/reset/{aid}", body={"type": "secret"}, write=True, dry_run=dry_run
+        )
 
     # ── Robot ──────────────────────────────────────────────────────────────
 
@@ -818,9 +820,15 @@ class DeveloperClient:
         dry_run: bool = False,
     ) -> dict[str, Any]:
         aid = validate_id(app_id, "app_id")
-        body: dict[str, Any] = {"equalToVisible": bool(equal_to_visible)}
-        if contact_range_suggest is not None:
-            body["contactRangeSuggest"] = contact_range_suggest
+        suggest = (
+            contact_range_suggest
+            if contact_range_suggest is not None
+            else {"departments": [], "members": [], "groups": [], "isAll": 0}
+        )
+        body: dict[str, Any] = {
+            "contactRangeSuggest": suggest,
+            "equalToVisible": bool(equal_to_visible),
+        }
         return self.request(
             "POST", f"/v1/contact_range/update/{aid}", body=body, write=True, dry_run=dry_run
         )

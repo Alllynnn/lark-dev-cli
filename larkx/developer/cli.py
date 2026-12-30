@@ -343,7 +343,9 @@ def _cmd_cred(client: DeveloperClient, args: argparse.Namespace) -> None:
             detail="重置后依赖旧 App Secret 的服务会鉴权失败！",
         )
         res = client.reset_secret(args.app_id, dry_run=args.dry_run)
-        emit_ok(redact_data(res), json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+        if not args.dry_run and isinstance(res, dict) and isinstance(res.get("value"), str) and not getattr(args, "reveal", False):
+            res = {**res, "value": mask_secret(res["value"]), "masked": True}
+        emit_ok(redact_data(res, reveal=getattr(args, "reveal", False)), json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
 
 
 def _cmd_robot(client: DeveloperClient, args: argparse.Namespace) -> None:
@@ -1523,6 +1525,7 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
 
     p = s_cred.add_parser("reset", help="[高危] 重置 App Secret")
     p.add_argument("app_id")
+    p.add_argument("--reveal", action="store_true", default=False, help="显示重置后的明文 App Secret")
     _add_common_flags(p, write=True, high_risk=True)
     p.set_defaults(dev_handler=_cmd_cred)
 

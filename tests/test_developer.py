@@ -207,15 +207,15 @@ class TestDeveloperClient(unittest.TestCase):
         self.assertEqual(w["path"], "/developers/v1/web/update/cli_test")
         self.assertEqual(w["body"]["pcURL"], "https://pc.example.com")
 
-        # Contact range update dry-run
-        cr = client.update_contact_range(
-            "cli_test",
-            contact_range_suggest={"departments": [], "members": [], "groups": [], "isAll": 1},
-            equal_to_visible=True,
-            dry_run=True,
-        )
+        # Contact range update dry-run (including default suggest when equal_to_visible=True)
+        cr = client.update_contact_range("cli_test", equal_to_visible=True, dry_run=True)
         self.assertEqual(cr["path"], "/developers/v1/contact_range/update/cli_test")
         self.assertTrue(cr["body"]["equalToVisible"])
+        self.assertIn("contactRangeSuggest", cr["body"])
+
+        # Secret reset sends {"type": "secret"}
+        sr = client.reset_secret("cli_test", dry_run=True)
+        self.assertEqual(sr["body"], {"type": "secret"})
 
         # Role add / delete dry-run
         r_add = client.add_roles("cli_test", user_ids=["7001"], role_type=4, dry_run=True)
