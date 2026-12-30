@@ -51,8 +51,8 @@ lark dev cred reset cli_example --dry-run      # 高危：真实执行须加 --y
 lark dev robot get cli_example
 lark dev robot enable cli_example --dry-run
 lark dev robot disable cli_example --dry-run   # 高危：须加 --yes
-lark dev robot card-mode cli_example --mode websocket --dry-run
 lark dev robot card-mode cli_example --mode webhook --url https://example.com/card --dry-run
+lark dev robot card-mode cli_example --mode cloud_function --dry-run  # 长连接卡片回调请使用 `callback mode --mode websocket`
 ```
 
 ### 权限范围（`scope`）

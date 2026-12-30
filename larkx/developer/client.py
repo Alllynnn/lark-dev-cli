@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
+import string
 from pathlib import Path
 from typing import Any
 
@@ -277,7 +279,14 @@ class DeveloperClient:
 
         if resp.status_code != 200 or code != 0:
             msg = str(payload.get("msg") or "")
-            hint = "登录态无效或已过期，请重新执行 `lark auth qr`" if code in (401, 10001, 10003) else msg
+            if resp.status_code == 401 or code in (401, 10001):
+                hint = "登录态无效或已过期，请重新执行 `lark auth qr`"
+            elif resp.status_code == 403 or code == 10003:
+                hint = msg or "无权限访问"
+                if "/app/stop/" in norm_path or "/app/delete/" in norm_path:
+                    hint += "（已发布应用的停用/删除通常需要企业管理员权限）"
+            else:
+                hint = msg
             raise DeveloperError(
                 f"开发者后台错误 [{method.upper()} {norm_path}] HTTP={resp.status_code} code={code}"
                 + (f" ({hint})" if hint else "")
@@ -580,13 +589,26 @@ class DeveloperClient:
         return self.request("POST", f"/v1/event/update/{aid}", body=body, write=True, dry_run=dry_run)
 
     def reset_event_token(
-        self, app_id: str, *, token_type: str, value: str = "", dry_run: bool = False
+        self,
+        app_id: str,
+        *,
+        token_type: str,
+        value: str = "",
+        clear: bool = False,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         aid = validate_id(app_id, "app_id")
+        if clear:
+            final_val = ""
+        elif value:
+            final_val = value
+        else:
+            alphabet = string.ascii_letters + string.digits
+            final_val = "".join(secrets.choice(alphabet) for _ in range(32))
         return self.request(
             "POST",
             f"/v1/event/reset_token/{aid}",
-            body={"type": token_type, "value": value},
+            body={"type": token_type, "value": final_val},
             write=True,
             dry_run=dry_run,
         )

@@ -31,7 +31,11 @@ NAME_TO_CALLBACK_MODE = NAME_TO_EVENT_MODE
 ROBOT_CARD_MODE_TO_NAME = {
     0: "unset",
     1: "webhook",
-    4: "websocket",
+    2: "cloud_function",
+}
+NAME_TO_ROBOT_CARD_MODE = {
+    "webhook": 1,
+    "cloud_function": 2,
 }
 
 # Scope identity types

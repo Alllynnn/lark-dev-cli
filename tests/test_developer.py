@@ -217,6 +217,21 @@ class TestDeveloperClient(unittest.TestCase):
         sr = client.reset_secret("cli_test", dry_run=True)
         self.assertEqual(sr["body"], {"type": "secret"})
 
+        # Event reset_token auto-generates 32-char value when omitted, and supports clear=True
+        rt = client.reset_event_token("cli_test", token_type="verification_token", dry_run=True)
+        self.assertEqual(len(rt["body"]["value"]), 32)
+        rt_clr = client.reset_event_token("cli_test", token_type="encrypt_key", clear=True, dry_run=True)
+        self.assertEqual(rt_clr["body"]["value"], "")
+
+        # HTTP 403 code=10003 preserves permission-denied msg (not expired login)
+        sess.request.return_value = FakeResponse(
+            403, json_data={"code": 10003, "msg": "无权限访问", "data": {}}
+        )
+        with self.assertRaises(DeveloperError) as ctx:
+            client.stop_app("cli_test", dry_run=False)
+        self.assertIn("无权限访问", str(ctx.exception))
+        self.assertNotIn("登录态无效", str(ctx.exception))
+
         # Role add / delete dry-run
         r_add = client.add_roles("cli_test", user_ids=["7001"], role_type=4, dry_run=True)
         self.assertEqual(r_add["body"], {"userIds": ["7001"], "roleType": 4})

@@ -23,6 +23,7 @@ from .constants import (
     IDENTITY_TO_NAME,
     NAME_TO_CALLBACK_MODE,
     NAME_TO_EVENT_MODE,
+    NAME_TO_ROBOT_CARD_MODE,
     NAME_TO_ROLE_TYPE,
     ROBOT_CARD_MODE_TO_NAME,
     ROLE_TYPE_TO_NAME,
@@ -357,7 +358,8 @@ def _cmd_robot(client: DeveloperClient, args: argparse.Namespace) -> None:
             "enabled": bool(data.get("enable")),
             "bot_menu_enable": bool(data.get("botMenuEnable")),
             "card_callback_mode": ROBOT_CARD_MODE_TO_NAME.get(
-                data.get("cardCallbackMode"), str(data.get("cardCallbackMode"))
+                data.get("cardCallbackMode"),
+                "unset" if data.get("cardCallbackMode") is None else str(data.get("cardCallbackMode")),
             ),
             "card_request_url": data.get("cardRequestUrl") or "",
             "allow_invite_by_other_app": bool(data.get("allowInviteByOtherAppSwitchOpen")),
@@ -398,7 +400,7 @@ def _cmd_robot(client: DeveloperClient, args: argparse.Namespace) -> None:
             render_fn=_render_dry_run if args.dry_run else lambda _: print(f"已关闭 {args.app_id} 机器人能力"),
         )
     elif act == "card-mode":
-        mode_code = NAME_TO_CALLBACK_MODE[args.mode.lower()]
+        mode_code = NAME_TO_ROBOT_CARD_MODE[args.mode.lower()]
         steps = [client.switch_robot_card_mode(args.app_id, callback_mode=mode_code, dry_run=args.dry_run)]
         if args.url:
             steps.append(client.check_robot_card_url(args.app_id, card_request_url=args.url, dry_run=args.dry_run))
@@ -632,15 +634,29 @@ def _cmd_event(client: DeveloperClient, args: argparse.Namespace) -> None:
         )
     elif act == "reset-token":
         require_high_risk_confirmation(
-            action=f"重置事件 {args.type}",
+            action=f"{'清空' if args.clear else '重置'}事件 {args.type}",
             target=args.app_id,
             yes=args.yes,
             dry_run=args.dry_run,
             json_mode=args.json,
-            detail="重置后 Webhook 解密或验签配置需同步更新。",
+            detail="变更后 Webhook 解密或验签配置需同步更新。",
         )
-        res = client.reset_event_token(args.app_id, token_type=args.type, value=args.value, dry_run=args.dry_run)
-        emit_ok(redact_data(res), json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+        res = client.reset_event_token(
+            args.app_id, token_type=args.type, value=args.value, clear=args.clear, dry_run=args.dry_run
+        )
+        if (
+            not args.dry_run
+            and isinstance(res, dict)
+            and isinstance(res.get("value"), str)
+            and res["value"]
+            and not args.reveal
+        ):
+            res = {**res, "value": mask_secret(res["value"]), "masked": True}
+        emit_ok(
+            redact_data(res, reveal=args.reveal),
+            json_mode=args.json,
+            render_fn=_render_dry_run if args.dry_run else None,
+        )
 
 
 def _cmd_callback(client: DeveloperClient, args: argparse.Namespace) -> None:
@@ -954,7 +970,21 @@ def _cmd_version(client: DeveloperClient, args: argparse.Namespace) -> None:
             "delete": client.delete_version,
         }
         res = method_map[act](args.app_id, args.version_id, dry_run=args.dry_run)
-        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else None)
+
+        def _render_commit_result(d: dict[str, Any]) -> None:
+            if act == "commit" and d.get("isOk") is False:
+                reasons = []
+                if d.get("avatar") is False:
+                    reasons.append("仍在使用默认头像（请先执行 `lark-dev app set-avatar <app_id> <png>` 上传自定义头像）")
+                if d.get("urlConflict"):
+                    reasons.append("链接预览或回调 URL 存在冲突")
+                if d.get("description") is False:
+                    reasons.append("应用简介未通过校验")
+                msg = "；".join(reasons) or "前置校验未通过，请查看返回详情"
+                print(f"提交未生效（isOk=false）：{msg}")
+            emit_json(d)
+
+        emit_ok(res, json_mode=args.json, render_fn=_render_dry_run if args.dry_run else _render_commit_result)
 
 
 def _cmd_use(_client: DeveloperClient | None, args: argparse.Namespace) -> None:
@@ -1547,9 +1577,9 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     _add_common_flags(p, write=True, high_risk=True)
     p.set_defaults(dev_handler=_cmd_robot)
 
-    p = s_rob.add_parser("card-mode", help="切换机器人卡片回调模式")
+    p = s_rob.add_parser("card-mode", help="切换旧版机器人卡片回调模式（长连接回调请用 `callback mode --mode websocket`）")
     p.add_argument("app_id")
-    p.add_argument("--mode", choices=["websocket", "webhook"], required=True)
+    p.add_argument("--mode", choices=["webhook", "cloud_function"], required=True)
     p.add_argument("--url", default="")
     _add_common_flags(p, write=True)
     p.set_defaults(dev_handler=_cmd_robot)
@@ -1630,10 +1660,12 @@ def configure_dev_parser(parser: argparse.ArgumentParser) -> None:
     _add_common_flags(p, write=True, high_risk=True)
     p.set_defaults(dev_handler=_cmd_event)
 
-    p = s_ev.add_parser("reset-token", help="[高危] 重置 Encrypt Key 或 Verification Token")
+    p = s_ev.add_parser("reset-token", help="[高危] 重置或清空 Encrypt Key / Verification Token（不传 --value 自动生成 32 位随机串）")
     p.add_argument("app_id")
     p.add_argument("--type", choices=["encrypt_key", "verification_token"], required=True)
-    p.add_argument("--value", default="")
+    p.add_argument("--value", default="", help="自定义新值（留空则自动生成 32 位随机串）")
+    p.add_argument("--clear", action="store_true", default=False, help="清空而非重置（适用于关闭 Encrypt Key 加密）")
+    p.add_argument("--reveal", action="store_true", default=False, help="显示重置后的明文 Token")
     _add_common_flags(p, write=True, high_risk=True)
     p.set_defaults(dev_handler=_cmd_event)
 
@@ -1964,7 +1996,7 @@ def run_dev(args: argparse.Namespace) -> int:
         return 2
     except DeveloperError as exc:
         emit_error(str(exc), json_mode=json_mode, error_type="developer_error", code=exc.code)
-        return 2 if exc.code in (401, 10001, 10003) else 1
+        return 2 if (exc.http_status == 401 or exc.code in (401, 10001)) else 1
     except (ValueError, json.JSONDecodeError, OSError) as exc:
         emit_error(str(exc), json_mode=json_mode, error_type="validation_error")
         return 1

@@ -90,7 +90,7 @@ def configured_client():
         "primaryLang": "en_us", "i18n": {"en_us": {"name": "Demo", "description": "Test"}},
         "app_secret": "secret-value", "ability": ["web", "bot"], "pcDefaultAbility": "web",
     })
-    client.get_robot = Mock(return_value={"enable": True, "cardCallbackMode": 4})
+    client.get_robot = Mock(return_value={"enable": True, "cardCallbackMode": 2})
     client.get_web = Mock(return_value={"status": True, "pcURL": "https://example.com", "is_open_in_lark": 1})
     client.get_all_scopes = Mock(return_value=[
         {"id": "1", "name": "a", "scopeType": [2]},
@@ -148,7 +148,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(config["schema_version"], 1)
         self.assertEqual(config["source_app_id"], APP)
         self.assertEqual(config["base"], {"name": "Demo", "desc": "Test", "primary_lang": "en_us"})
-        self.assertEqual(config["robot"]["card_callback_mode"], "websocket")
+        self.assertEqual(config["robot"]["card_callback_mode"], "cloud_function")
         self.assertEqual(config["web"]["pc_url"], "https://example.com")
         self.assertEqual(config["scopes"], {"app": ["a", "b"], "user": ["c"]})
         self.assertEqual(config["event"]["events"], ["x", "y"])
