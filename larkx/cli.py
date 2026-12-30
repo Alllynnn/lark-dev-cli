@@ -7,6 +7,7 @@ from loguru import logger
 from .agent import AgentDispatcher, get_backend
 from .auth import AuthExpired, LarkAuth
 from .client import LarkClient
+from .developer.cli import add_parser as add_developer_parser
 from .region import REGIONS, get_region
 from .storage import Storage
 
@@ -448,6 +449,7 @@ def main():
     p = sub.add_parser('listen', help='常驻接收消息')
     p.add_argument('--agent', action='store_true', help='接本地 coding agent 自动回复')
     p.set_defaults(fn=cmd_listen)
+    add_developer_parser(sub)
     args = parser.parse_args()
     sys.exit(args.fn(args))
 

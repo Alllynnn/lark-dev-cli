@@ -41,6 +41,10 @@ class Region:
         return f'https://open-dev.{self.domain}'
 
     @property
+    def open_origin(self) -> str:
+        return f'https://open.{self.domain}'
+
+    @property
     def messenger_page_url(self) -> str:
         return f'{self.web_origin}/messenger/'
 

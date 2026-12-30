@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "larkx"
-version = "2.0.0"
-description = "飞书网页版消息通道 + 本地 coding agent 接入"
+version = "2.1.0"
+description = "飞书/Lark 网页版消息通道 + 开发者后台自动化 CLI + 本地 coding agent 接入"
 requires-python = ">=3.9"
 dependencies = [
     "loguru==0.7.3",
@@ -24,6 +24,7 @@ mysql = ["PyMySQL==1.1.0"]
 
 [project.scripts]
 lark = "larkx.cli:main"
+lark-dev = "larkx.developer.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["larkx*"]
