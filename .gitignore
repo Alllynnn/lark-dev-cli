@@ -36,8 +36,12 @@ static/resource/worklets/
 # 本地资产,不进提交
 tests/*
 !tests/test_developer*.py
+!tests/test_im*.py
+!tests/test_docs*.py
 docs/*
 !docs/developer-cli.md
+!docs/im-cli.md
+!docs/docs-cli.md
 data/
 messages.db
 .idea/

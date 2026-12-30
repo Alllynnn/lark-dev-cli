@@ -22,7 +22,12 @@ jobs:
       - name: Verify CLI entrypoints
         run: |
           lark --help > /dev/null
+          lark send --help > /dev/null
+          lark group --help > /dev/null
+          lark status --help > /dev/null
+          lark doc --help > /dev/null
+          lark wiki --help > /dev/null
           lark dev --help > /dev/null
           lark-dev --help > /dev/null
-      - name: Run developer module unit tests
-        run: python -m unittest discover -s tests -p 'test_developer*.py' -v
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -v

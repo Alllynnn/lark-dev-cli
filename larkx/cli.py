@@ -8,6 +8,8 @@ from .agent import AgentDispatcher, get_backend
 from .auth import AuthExpired, LarkAuth
 from .client import LarkClient
 from .developer.cli import add_parser as add_developer_parser
+from .docs.cli import add_docs_parsers
+from .im.cli import add_im_parsers
 from .region import REGIONS, get_region
 from .storage import Storage
 
@@ -153,16 +155,85 @@ def _interactive_login():
 
 
 def cmd_send(args):
+    from .im.richtext import has_rich_markdown, parse_mention_spec
+
+    if args.stdin:
+        text = sys.stdin.read()
+    elif args.file:
+        with open(args.file, 'r', encoding='utf-8') as fp:
+            text = fp.read()
+    else:
+        text = ' '.join(args.text or [])
+    if not text.strip():
+        print('发送内容不能为空', file=sys.stderr)
+        return 1
+
+    mentions = [parse_mention_spec(spec) for spec in (args.at or [])]
+    use_rich = bool(
+        args.md
+        or args.title
+        or mentions
+        or args.at_all
+        or (not args.plain and has_rich_markdown(text, title=args.title))
+    )
+
+    if args.dry_run:
+        plan = {
+            'dry_run': True,
+            'action': 'send_richtext' if use_rich else 'send_msg',
+            'chat_id': args.chat_id,
+            'root_id': args.root or '',
+            'title': args.title or '',
+            'markdown': bool(args.md or (not args.plain and has_rich_markdown(text, title=args.title))),
+            'mentions': mentions,
+            'at_all': bool(args.at_all),
+            'text_preview': text[:200],
+        }
+        if args.json:
+            _print_json(plan)
+        else:
+            print(f"[DRY-RUN] 发送{'富文本' if use_rich else '文本'}消息到 chat_id={args.chat_id}: {text[:80]}")
+        return 0
+
     client = LarkClient(LarkAuth())
-    text = ' '.join(args.text)
-    msg_id = client.send_msg(text, args.chat_id, root_id=args.root)
+    if use_rich:
+        try:
+            msg_id = client.send_richtext(
+                text,
+                args.chat_id,
+                title=args.title,
+                root_id=args.root,
+                mentions=mentions,
+                at_all=bool(args.at_all),
+                markdown=not bool(args.plain),
+                force_post=bool(args.md),
+            )
+        except Exception as e:
+            if args.json:
+                _print_json({'ok': False, 'error': str(e)})
+            else:
+                print(f'发送失败: {e}', file=sys.stderr)
+            return 1
+        msg_type = 2 if (args.md or args.title or (not args.plain and has_rich_markdown(text, title=args.title))) else 4
+        msg_type_name = 'POST' if msg_type == 2 else 'TEXT'
+    else:
+        msg_id = client.send_msg(text, args.chat_id, root_id=args.root)
+        msg_type = 4
+        msg_type_name = 'TEXT'
+
     if msg_id:
         st = Storage()
         # 用服务端 id 落库,监听收到回显时会补全这条而不是再插一条
-        st.save_message({'msg_id': msg_id, 'chat_id': args.chat_id, 'chat_type': 0, 'scope': 'topic' if args.root else 'chat', 'anchor': args.root or '', 'from_id': client.auth.user_id, 'msg_type': 4, 'msg_type_name': 'TEXT', 'content': text, 'create_time': int(datetime.now().timestamp())}, sender_name='我', direction='out')
-        print(f'已发送 msg_id={msg_id}')
+        st.save_message({'msg_id': msg_id, 'chat_id': args.chat_id, 'chat_type': 0, 'scope': 'topic' if args.root else 'chat', 'anchor': args.root or '', 'from_id': client.auth.user_id, 'msg_type': msg_type, 'msg_type_name': msg_type_name, 'content': text, 'create_time': int(datetime.now().timestamp())}, sender_name='我', direction='out')
+        if args.json:
+            _print_json({'ok': True, 'msg_id': msg_id, 'chat_id': args.chat_id, 'msg_type': msg_type_name})
+        else:
+            print(f'已发送 msg_id={msg_id}')
         return 0
-    print('发送失败', file=sys.stderr)
+    if args.json:
+        _print_json({'ok': False, 'error': '发送失败'})
+    else:
+        print('发送失败', file=sys.stderr)
     return 1
 
 
@@ -318,14 +389,20 @@ async def _listen(args, auth):
     if cfg_agent and (not auth.user_id):
         print('无法确定当前账号 user_id,--agent 存在自回环风险,已拒绝启动。请先 lark auth check 确认凭证有效。', file=sys.stderr)
         raise SystemExit(1)
-    from .config import load_config
+    from .config import DATA_DIR, load_config
     cfg = load_config()
     t = cfg.get('triggers') or {}
+    health_arg = getattr(args, 'health_file', None)
+    health_file = None if health_arg == '' else (health_arg or str(DATA_DIR / 'listener_health.json'))
+    enable_catchup = bool(getattr(args, 'catchup', False))
+    enable_reactions = bool(getattr(args, 'reactions', True))
     print('─' * 56, flush=True)
     print(f"LarkAgentX 启动  region={auth.region.name}  user={auth.user_id}  device={auth.device_id[:12]}…", flush=True)
     print(f"  存储: {cfg['storage_url']}", flush=True)
     print(f"  上下文边界: {cfg['context_scope']}  agent后端: {cfg['agent_backend']}{'  (已启用)' if cfg_agent else '  (未启用,仅入库)'}", flush=True)
     print(f"  触发前缀: {t.get('prefix') or '(全部消息)'}  自定义提示词: {'有' if cfg.get('system_prompt') else '无'}", flush=True)
+    if health_file:
+        print(f"  健康探针: {health_file}", flush=True)
     print('─' * 56, flush=True)
     dispatcher = None
     if cfg_agent:
@@ -365,9 +442,78 @@ async def _listen(args, auth):
                 await asyncio.to_thread(client.mark_read, chat_id, msg['position'], [msg['msg_id']])
             if dispatcher:
                 await dispatcher.submit(msg, chat_name=chat_name, sender_name=sender_name, my_user_id=auth.user_id)
+
+    async def on_reaction(rev):
+        if not enable_reactions:
+            return
+        msg_id = rev.get('msg_id') or ''
+        row = st.get_message_by_id(msg_id)
+        chat_id = row.chat_id if row else ''
+        chat_name = row.chat_name if row else ''
+        chat_type = int(row.chat_type or 0) if row else 0
+        op_id = rev.get('operator_id') or ''
+        op_name = ''
+        if op_id and chat_id:
+            skey = (op_id, chat_id)
+            if skey not in name_cache:
+                name_cache[skey] = await asyncio.to_thread(client.get_user_name, op_id, chat_id)
+            op_name = name_cache.get(skey) or ''
+        saved = st.save_reaction(
+            rev,
+            chat_id=chat_id,
+            chat_name=chat_name,
+            chat_type=chat_type,
+            operator_name=op_name,
+            source='ws',
+        )
+        if saved:
+            action_label = '+' if rev.get('action', 'add') == 'add' else '-'
+            logger.info(f"[表情{action_label}] {chat_name or chat_id or '-'} msg={msg_id} {op_name or op_id} {rev.get('emoji_type')}")
+
+    pre_connect_positions = {}
+
+    async def on_connected(connect_count: int):
+        if not enable_catchup:
+            return
+        try:
+            feed = await asyncio.to_thread(client.pull_active_feed, 30)
+            chats_map = (feed or {}).get('chats') or {}
+            recovered = 0
+            for cid, cinfo in chats_map.items():
+                last_pos = int((cinfo or {}).get('lastMessagePosition') or 0)
+                if last_pos <= 0:
+                    continue
+                local_pos = pre_connect_positions.get(str(cid), st.get_chat_max_position(cid))
+                if local_pos <= 0 or last_pos <= local_pos:
+                    continue
+                # Paginate forward in ascending batches (cap 500 msgs/chat) so no intermediate gap is skipped
+                end_cap = min(last_pos, local_pos + 500)
+                cursor_pos = local_pos + 1
+                while cursor_pos <= end_cap:
+                    batch_end = min(cursor_pos + 49, end_cap)
+                    positions = list(range(cursor_pos, batch_end + 1))
+                    msgs = await asyncio.to_thread(client.pull_history, cid, positions)
+                    for m in msgs:
+                        await on_message(m)
+                        recovered += 1
+                    cursor_pos = batch_end + 1
+            if recovered:
+                logger.info(f'断线重连补齐完成 (connect={connect_count}, recovered={recovered})')
+        except Exception as e:
+            logger.warning(f'断线补齐失败: {e}')
+
     while True:
         try:
-            await client.connect_websocket(on_message)
+            if enable_catchup:
+                pre_connect_positions.clear()
+                for c in st.list_chats(limit=200):
+                    pre_connect_positions[str(c.chat_id)] = st.get_chat_max_position(c.chat_id)
+            await client.connect_websocket(
+                on_message,
+                on_connected=on_connected if enable_catchup else None,
+                health_file=health_file,
+                on_reaction=on_reaction if enable_reactions else None,
+            )
         except AuthExpired:
             raise
         except Exception as e:
@@ -399,7 +545,7 @@ def main():
             pass
     logger.remove()
     logger.add(sys.stderr, level='INFO')
-    parser = argparse.ArgumentParser(prog='lark', description='飞书 / Lark 网页版消息通道 CLI')
+    parser = argparse.ArgumentParser(prog='lark', description='飞书 / Lark 网页版消息通道 CLI', allow_abbrev=False)
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('auth', help='凭证管理')
     p.add_argument('action', choices=['status', 'import', 'check', 'qr'])
@@ -407,10 +553,19 @@ def main():
     p.add_argument('--file', help='从文件读 cookie')
     p.add_argument('--region', choices=list(REGIONS), help='qr/import 登录的区域: feishu=飞书(国内版) lark=Lark(国际版);默认沿用已有凭证,无凭证时取 LARKX_REGION')
     p.set_defaults(fn=cmd_auth)
-    p = sub.add_parser('send', help='发送文本消息')
+    p = sub.add_parser('send', help='发送文本 / Markdown 富文本 / @提醒 消息')
     p.add_argument('chat_id')
-    p.add_argument('text', nargs='+')
+    p.add_argument('text', nargs='*')
     p.add_argument('--root', help='话题/线程根消息 id,回复进话题')
+    p.add_argument('--title', help='富文本标题（传入后自动以富文本 POST 发送）')
+    p.add_argument('--md', '--markdown', dest='md', action='store_true', help='强制按 Markdown 富文本渲染')
+    p.add_argument('--plain', action='store_true', help='禁用自动 Markdown 检测，按纯文本发送')
+    p.add_argument('--at', action='append', default=[], help='@指定用户（格式 user_id 或 user_id:昵称，可重复）')
+    p.add_argument('--at-all', action='store_true', help='@所有人')
+    p.add_argument('--file', help='从文件读取消息正文')
+    p.add_argument('--stdin', action='store_true', help='从标准输入读取消息正文')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_send)
     p = sub.add_parser('config', help='查看生效中的配置(配置项写在 .env 里)')
     p.set_defaults(fn=cmd_config)
@@ -448,10 +603,22 @@ def main():
     p.set_defaults(fn=cmd_download)
     p = sub.add_parser('listen', help='常驻接收消息')
     p.add_argument('--agent', action='store_true', help='接本地 coding agent 自动回复')
+    p.add_argument('--health-file', default=None, help='写入监听健康探针 JSON 文件路径（传空串可关闭）')
+    p.add_argument('--catchup', action='store_true', help='连接/重连后基于活跃 Feed 自动补拉遗漏消息')
+    p.add_argument('--no-reactions', dest='reactions', action='store_false', default=True, help='关闭实时表情回复事件入库')
     p.set_defaults(fn=cmd_listen)
+    add_im_parsers(sub)
+    add_docs_parsers(sub)
     add_developer_parser(sub)
     args = parser.parse_args()
-    sys.exit(args.fn(args))
+    try:
+        sys.exit(args.fn(args))
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        sys.exit(0)
 
 
 if __name__ == '__main__':

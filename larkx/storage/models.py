@@ -48,3 +48,26 @@ class AgentSession(Base):
     msg_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.now)
     last_active = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class MessageReaction(Base):
+    __tablename__ = 'message_reactions'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    msg_id = Column(String(32), nullable=False, index=True)
+    chat_id = Column(String(32), default='', index=True)
+    chat_name = Column(String(256), default='')
+    chat_type = Column(Integer, default=0)
+    emoji_type = Column(String(64), nullable=False)
+    operator_id = Column(String(32), nullable=False)
+    operator_name = Column(String(256), default='')
+    action = Column(String(16), default='add')  # 'add' | 'remove'
+    action_time = Column(BigInteger, default=0)
+    nano_time = Column(BigInteger, nullable=True, default=None)
+    source = Column(String(24), default='ws')  # 'ws' | 'backfill'
+    stored_at = Column(DateTime, default=datetime.now)
+    __table_args__ = (
+        UniqueConstraint('msg_id', 'emoji_type', 'operator_id', 'action', 'nano_time', name='uq_reaction_event'),
+        Index('ix_reactions_chat_time', 'chat_id', 'action_time'),
+        Index('ix_reactions_msg_op', 'msg_id', 'operator_id', 'emoji_type'),
+    )

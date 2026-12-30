@@ -96,3 +96,53 @@ lark-dev usage overview [app_id] --date 2026-12-29 --json
 ```bash
 lark-dev raw GET /v1/admins/cli_example --json
 ```
+
+## Web IM CLI (`lark`) Highlights
+
+The same `lark auth` session powers rich Web IM commands (all support `--json`; high-risk writes like `recall`, `forward`, `urgent`, `pin remove`, `group remove-member`, `fav remove`, `status delete` support `--dry-run` and require `--yes`):
+
+```bash
+# Rich Markdown & @mentions, images, files
+lark send <chat_id> "**Done**: tests pass" --title "Update" --md --at <uid>:Member
+lark send-image <chat_id> ./screenshot.png [--root <root_msg_id>]
+lark send-file <chat_id> ./report.pdf [--name "Report.pdf"]
+
+# Reactions, edit, recall, merge-forward
+lark react <msg_id> THUMBSUP
+lark edit <msg_id> "Updated text" --md
+lark recall <msg_id> --dry-run
+lark forward <to_chat_id> <msg_id_1> <msg_id_2> --dry-run
+
+# Search, read receipts, pins, threads, inbox, groups, favorites, custom status
+lark search-msg "release plan" [--chat <chat_id>] --json
+lark read-state <chat_id> <msg_id> --json
+lark pin list <chat_id> --json
+lark thread <root_msg_id> --json
+lark inbox --unread-only --json
+lark group members <chat_id> --json
+lark fav list --json
+lark status list --json
+```
+
+## Cloud Docs & Wiki CLI (`lark doc` / `lark wiki`)
+
+```bash
+# Browse drive, starred docs, search, and wiki spaces
+lark doc ls [folder_token_or_url] --json
+lark doc star --json
+lark doc search "architecture" --json
+lark wiki spaces --json
+lark wiki tree <space_id> --json
+
+# Read any Docx or Wiki URL directly to clean Markdown
+lark doc read "https://example.feishu.cn/wiki/<wiki_token>"
+lark doc read <docx_token> -o ./doc.md
+
+# Export to docx / pdf / xlsx or download cloud files
+lark doc export <doc_token_or_url> --format pdf -o ./out.pdf
+lark doc download <file_token> -o ./file.zip
+
+# Create, rename, or remove (rm requires --yes)
+lark doc create "Meeting Notes" --type docx --dry-run
+lark doc rm <node_token> --dry-run
+```

@@ -7,11 +7,11 @@
 [![CI](https://github.com/Alllynnn/lark-dev-cli/actions/workflows/test.yml/badge.svg)](https://github.com/Alllynnn/lark-dev-cli/actions/workflows/test.yml)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
 
-[中文文档 (README.md)](README.md) · [Developer CLI Guide (中文)](docs/developer-cli.md) · [AI Agent Skill](skills/lark-dev-cli/SKILL.md)
+[中文文档 (README.md)](README.md) · [Developer CLI Guide (中文)](docs/developer-cli.md) · [Web IM CLI Guide (中文)](docs/im-cli.md) · [Cloud Docs & Wiki Guide (中文)](docs/docs-cli.md) · [AI Agent Skill](skills/lark-dev-cli/SKILL.md)
 
 </div>
 
-> Built on top of [cv-cat/LarkAgentX](https://github.com/cv-cat/LarkAgentX). Preserves the full Feishu/Lark web messaging channel & coding agent gateway while adding a complete, zero-browser **Developer Console CLI** (`lark-dev` / `lark dev`) and Python SDK (`larkx.DeveloperClient`).
+> Built on top of [cv-cat/LarkAgentX](https://github.com/cv-cat/LarkAgentX). Combines a zero-browser **Feishu/Lark Developer Console CLI** (`lark-dev` / `lark dev`), a full-featured **Web IM Automation CLI** (`lark`), and a **Cloud Docs / Drive / Wiki CLI** (`lark doc` / `lark wiki`) — all sharing one QR/cookie login session.
 
 ---
 
@@ -65,6 +65,9 @@ lark-dev use cli_example
 | **One-Command Workflows** | `bootstrap-bot --name "..." --preset im-bot\|card-agent\|web-sso\|full-agent` |
 | **Analytics & Testing** | `usage overview\|trend`, `alarm list\|update`, `test-app bind\|cancel` |
 | **Raw Escape Hatch** | `raw <METHOD> <PATH> [--data JSON]` (access all 324 `/developers/*` endpoints) |
+| **Web IM Messaging (`lark`)** | `send [--md --title --at --at-all]`, `send-image`, `send-file`, `react`/`unreact`/`reactions`, `edit`, `recall`, `forward` |
+| **Web IM Collaboration (`lark`)** | `read-state`, `urgent`/`urgent-status`, `pin list\|add\|remove`, `thread`, `search-msg`, `inbox`, `mute`, `group ...`, `fav ...`, `status ...`, `listen [--catchup --health-file]` |
+| **Cloud Docs & Wiki (`lark doc`/`wiki`)** | `doc ls\|star\|trash\|search\|read\|export\|download\|create\|mkdir\|rename\|rm`, `wiki spaces\|tree\|node` |
 
 ---
 
@@ -97,7 +100,7 @@ npx skills add Alllynnn/lark-dev-cli -y
 ## Testing
 
 ```bash
-python -m unittest discover -s tests -p 'test_developer*.py' -v
+python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 ---

@@ -13,9 +13,12 @@
 [![CI](https://github.com/Alllynnn/lark-dev-cli/actions/workflows/test.yml/badge.svg)](https://github.com/Alllynnn/lark-dev-cli/actions/workflows/test.yml)
 [![Python Version](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
 
-[English README](README.en.md) · [开发者后台 CLI 完整文档](docs/developer-cli.md) · [AI Agent Skill](skills/lark-dev-cli/SKILL.md)
+[English README](README.en.md) · [开发者后台 CLI 文档](docs/developer-cli.md) · [网页版 IM CLI 文档](docs/im-cli.md) · [云文档/知识库 CLI 文档](docs/docs-cli.md) · [AI Agent Skill](skills/lark-dev-cli/SKILL.md)
 
-> 本仓库基于开源项目 [cv-cat/LarkAgentX](https://github.com/cv-cat/LarkAgentX) 二次开发，在完整保留飞书/Lark 网页版消息通道与本地 coding agent 能力的基础上，新增**飞书/Lark 开发者后台自动化配置 CLI（`lark dev` / `lark-dev`）**，支持零浏览器依赖完成应用、凭证、机器人、权限、事件订阅/回调、安全设置与版本发布等高频后台操作。
+> 本仓库基于开源项目 [cv-cat/LarkAgentX](https://github.com/cv-cat/LarkAgentX) 二次开发，复用同一份扫码/Cookie 登录态，提供三大全链路 CLI 能力：
+> 1. **飞书/Lark 开发者后台自动化 CLI（`lark dev` / `lark-dev`）**：零浏览器完成应用、凭证、机器人、权限、事件订阅/回调、安全设置、配置同步与版本发布。
+> 2. **网页版 IM 增强 CLI（`lark`）**：Markdown 富文本与 `@提醒`、图片/文件上传发送、表情回复、消息编辑/撤回/合并转发、已读回执、加急提醒、置顶、话题上下文、云端全文搜索、收件箱/免打扰、群聊管理、收藏夹、自定义状态，以及长连接断线补齐与健康探针。
+> 3. **云文档与知识库 CLI（`lark doc` / `lark wiki`）**：零机器人配置直接浏览云空间/星标/回收站、全文检索文档、读取 Docx/Wiki 为 Markdown、导出为 `.docx`/`.pdf`/`.xlsx` 并下载、浏览知识库目录树与管理云空间节点。
 
 一个基于飞书(Lark)的 AI Agent，通过逆向飞书网页版内部协议，让你的飞书账号直连本地 coding agent。同时支持飞书(国内版)与 Lark(国际版)。
 
@@ -66,9 +69,17 @@ Lark Agentx 是一个现代化的 Python 应用程序，能够:
 | `lark auth qr` | 扫码登录(推荐;`--region lark` 登录 Lark 国际版) |
 | `lark auth import` | 粘贴 cookie 登录 |
 | `lark auth check` | 校验凭证是否过期 |
-| `lark send <chat_id> <text>` | 发送文本消息(`--root` 回复进话题) |
-| `lark listen` | 常驻: WS 收消息入库 |
-| `lark listen --agent` | 常驻: 收消息 + 接 coding agent 自动回复 |
+| `lark send <chat_id> <text>` | 发送文本 / Markdown 富文本（`--md` / `--title`） / `@提醒`（`--at` / `--at-all`） / 回复进话题（`--root`） |
+| `lark send-image` / `send-file` | 上传并发送本地图片或文件（支持 >=4MB 自动分片上传） |
+| `lark react` / `unreact` / `reactions` | 添加、取消或查看消息表情回复 |
+| `lark edit` / `recall` / `forward` | 编辑消息、撤回消息（`--yes`）、合并转发多条消息（`--yes`） |
+| `lark read-state` / `urgent` / `pin` | 查询已读/未读回执、发送加急提醒（`--yes`）、管理会话置顶 |
+| `lark thread` / `search-msg` | 拉取完整话题上下文、云端全文搜索消息 |
+| `lark inbox` / `mute` | 查看在线收件箱与未读会话、设置/取消免打扰 |
+| `lark group` / `fav` / `status` | 群聊管理（建群/成员/改名/标签页）、收藏夹、自定义在线状态 |
+| `lark doc <action> ...` | **云文档/云空间 CLI**：`ls` / `star` / `trash` / `search` / `read`（转 Markdown） / `export`（导出 docx/pdf/xlsx） / `download` / `create` / `mkdir` / `rename` / `rm`（详见 [docs/docs-cli.md](docs/docs-cli.md)） |
+| `lark wiki spaces\|tree\|node` | **知识库 CLI**：列出知识库空间、树形浏览目录、解析 `wiki_token -> obj_token` |
+| `lark listen [--catchup] [--health-file]` | 常驻 WS 收消息与表情回复入库，支持断线补齐与健康探针（`--agent` 接 coding agent） |
 | `lark messages <chat_id>` | 读本地消息记录(`--anchor` 只看话题) |
 | `lark history <chat_id>` | 拉历史消息(`--save` 入库) |
 | `lark download <msg_id>` | 下载消息里的图片/文件 |
@@ -76,7 +87,7 @@ Lark Agentx 是一个现代化的 Python 应用程序，能够:
 | `lark chats` / `lark sessions` | 会话列表 / agent 会话表 |
 | `lark search <关键词>` | 搜索用户/群 |
 | `lark config` | 查看生效配置 |
-| `lark dev <domain> ...` / `lark-dev` | **开发者后台 CLI**：`doctor` / `app` / `cred` / `robot` / `scope` / `event` / `callback` / `security` / `version` / `raw`（详见 [docs/developer-cli.md](docs/developer-cli.md)） |
+| `lark dev <domain> ...` / `lark-dev` | **开发者后台 CLI**：`doctor` / `app` / `cred` / `robot` / `scope` / `event` / `callback` / `security` / `version` / `config` / `bootstrap-bot` / `raw`（详见 [docs/developer-cli.md](docs/developer-cli.md)） |
 
 ## 📂 项目结构
 
@@ -87,14 +98,18 @@ project/
 │   ├── client.py           # WS 长连接 + /im/gateway/ 网关 + 通用 api() + 拉历史
 │   ├── auth.py             # 凭证管理 + 扫码登录(QrLogin)
 │   ├── config.py           # 配置(.env + 环境变量)
-│   ├── media.py            # 图片/文件等资源下载
-│   ├── proto/              # pb2 定义、25 种消息解码、请求构造、通用网关、id 生成
-│   ├── storage/            # 消息存储(SQLAlchemy: SQLite 默认,MySQL 可切)
-│   ├── developer/          # 开发者后台 CLI & Python SDK (client / cli / safety / constants)
+│   ├── media.py            # 图片/文件等资源下载与单次/分片上传
+│   ├── proto/              # pb2 定义、25 种消息解码、压缩帧与表情事件解码、通用网关
+│   ├── storage/            # 消息与表情存储(SQLAlchemy: SQLite 默认,MySQL 可切)
+│   ├── im/                 # 网页版 IM 增强模块 (Markdown 富文本构造 / 领域动作 / CLI)
+│   ├── docs/               # 云文档与知识库模块 (Docx->Markdown 渲染 / Drive & Wiki 客户端 / CLI)
+│   ├── developer/          # 开发者后台 CLI & Python SDK (client / cli / safety / manifest / workflows)
 │   └── agent/              # 本地 coding agent 接入(Claude Code;触发规则;命令控制)
 ├── docs/developer-cli.md      # 开发者后台 CLI 完整命令与安全说明
+├── docs/im-cli.md             # 网页版 IM CLI 完整命令与稳定性说明
+├── docs/docs-cli.md           # 云文档与知识库 CLI 完整命令说明
 ├── skills/lark-dev-cli/       # Claude Code / Codex / OpenClaw 可安装的 Agent Skill
-├── tests/test_developer*.py   # 开发者后台模块与工作流离线单测
+├── tests/test_*.py            # 开发者后台与 IM 模块离线单测
 ├── main.py                 # 产品入口: python main.py = lark listen --agent
 ├── dev/proto_pipeline/     # 维护者工具: 协议更新后重新提取 proto/cmd 的管线
 ├── static/resource/        # 图片资源
